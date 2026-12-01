@@ -987,6 +987,15 @@ function initRewardModal(): void {
     modal.hidden = true;
     document.body.style.overflow = '';
   });
+
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('buy') === 'cat') {
+    resetSkip();
+    open();
+    if (window.history?.replaceState) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    }
+  }
 }
 
 function initPolish(): void {
