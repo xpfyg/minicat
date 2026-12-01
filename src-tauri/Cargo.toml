@@ -1,6 +1,6 @@
 [package]
 name = "mini-cat-pet"
-version = "5.0.0"
+version = "5.1.0"
 description = "Cross-platform desktop cat typing & mouse companion for Windows and macOS"
 authors = ["xpfyg"]
 edition = "2021"
