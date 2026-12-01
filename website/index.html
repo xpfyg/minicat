@@ -86,9 +86,14 @@
         </p>
 
         <div class="hero-actions hero-downloads">
-          <button class="btn-lime btn-pan" id="pan-dl-btn" type="button" data-pan-open aria-haspopup="dialog">
+          <a class="btn-lime btn-store" id="hero-store-dl" href="https://apps.microsoft.com/detail/9P8XD781VTK2" target="_blank" rel="noopener">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 3.2 7 2.6v4.9H2.5V3.2Zm5.6-.7L13.5 2v5.5H8.1V2.5ZM2.5 8.6H7v4.8l-4.5-.6V8.6Zm5.6 0h5.4V14l-5.4-.7V8.6Z" fill="currentColor"/></svg>
+            微软商店下载
+            <span class="rec-watermark">推荐</span>
+          </a>
+          <button class="btn-outline btn-pan" id="pan-dl-btn" type="button" data-pan-open aria-haspopup="dialog">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4.5 12.5h7a3 3 0 0 0 .3-6 4.5 4.5 0 0 0-8.6-1.1A3.6 3.6 0 0 0 4.5 12.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
-            夸克网盘下载（推荐）
+            夸克网盘（macOS 推荐）
           </button>
           <a class="btn-outline" id="hero-win-dl" data-reward-download data-platform="Windows" href="https://github.com/xpfyg/minicat/releases/latest/download/MiniCat-x64-setup.exe" target="_blank" rel="noopener">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.2v7.6m0 0L4.8 6.6M8 9.8l3.2-3.2M2.5 12.8h11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -101,7 +106,19 @@
           <a class="btn-ghost" href="https://github.com/xpfyg/minicat" target="_blank" rel="noopener">GitHub 源码 →</a>
         </div>
 
-        <p class="pan-hint"><strong>优先推荐网盘：</strong>GitHub 直连对网络要求较高，若出现下载链接不稳定、速度过慢或无法打开，请直接使用<strong>夸克网盘</strong>，扫码或复制分享文案即可获取安装包。</p>
+        <div class="channel-note">
+          <div class="channel-note-title">🐾 网上到处是「猫咪键盘」，本喵可能是唯一双认证的</div>
+          <p>
+            搜「猫咪键盘」能翻出一堆同类，但本喵喵的版本可能是<strong>唯一同时通过微软商店与苹果官方认证</strong>的。
+            从下面这两个渠道安装，Windows 的 SmartScreen 和 macOS 的「未知开发者」提示都不会再出现。
+          </p>
+          <ul>
+            <li><strong>Windows：</strong>建议直接在<strong>微软商店</strong>安装，自动更新、卸载都交给系统，装完打开零风险提示。</li>
+            <li><strong>macOS：</strong>建议通过<strong>夸克网盘</strong>下载，安装包已完成苹果 Developer ID 签名与官方公证，打开同样不会被拦。</li>
+          </ul>
+        </div>
+
+        <p class="pan-hint"><strong>网盘兜底：</strong>如果 GitHub 直连不稳定、速度慢或打不开，随时改用<strong>夸克网盘</strong>，扫码或复制分享文案即可获取安装包。</p>
 
         <div class="hero-specs">
           <div class="hero-spec-item">
@@ -227,21 +244,21 @@
       <div class="section-header">
         <div class="section-meta">
           <span class="section-index">01</span>
-          <span class="eyebrow">GitHub Releases · Windows &amp; macOS</span>
+          <span class="eyebrow">Microsoft Store · 夸克网盘 · GitHub Releases</span>
         </div>
         <h2 class="section-title">选择你的平台，<br />立刻把它带回家</h2>
         <p class="section-sub">
-          下载后双击安装即可使用；如果 GitHub 直连不稳定，推荐使用上方的夸克网盘。
-          两个平台均支持 <strong>20%–150% 无级缩放</strong>、<strong>65% / 108 键切换</strong> 与 <strong>应用内自动更新</strong>。
+          Windows 建议走<strong>微软商店</strong>，macOS 建议走<strong>夸克网盘</strong>：这两个渠道装完打开都不会再提示风险。
+          GitHub 直连作为备用；两个平台均支持 <strong>20%–150% 无级缩放</strong>、<strong>65% / 108 键切换</strong>。
         </p>
       </div>
 
       <div class="pan-banner">
         <div class="pan-banner-left">
-          <span class="pan-banner-badge">推荐通道</span>
+          <span class="pan-banner-badge">官方认证</span>
           <div>
-            <div class="pan-banner-title">夸克网盘下载 · 网络不佳时的首选</div>
-            <p class="pan-banner-desc">GitHub 直连对网络要求较高，若出现链接不稳定、下载过慢或无法打开，请优先通过夸克网盘获取安装包，支持扫码与一键复制分享文案。</p>
+            <div class="pan-banner-title">微软商店 + 苹果签名 · 双认证渠道</div>
+            <p class="pan-banner-desc">网上同类「猫咪键盘」很多，本喵可能是唯一同时通过微软商店与苹果官方认证的版本。Windows 用微软商店、macOS 用夸克网盘，安装打开都不会出现风险提示。</p>
           </div>
         </div>
         <button class="btn-lime" type="button" data-pan-open aria-haspopup="dialog">打开夸克网盘下载 →</button>
@@ -258,18 +275,23 @@
                 <div class="dl-sub">Windows 10 / 11 · x64 · NSIS</div>
               </div>
             </div>
-            <span class="dl-tag tag-lime">推荐</span>
+            <span class="dl-tag tag-lime">推荐 · 微软商店</span>
           </div>
           <p class="dl-desc">
             开箱即 65% 紧凑机械键盘，自动创建桌面 <code>MiniCat</code> 图标、开始菜单与系统卸载入口；
-            右键随时切换 <strong>108 键全尺寸小键盘</strong>，内置自动更新。
+            右键随时切换 <strong>108 键全尺寸小键盘</strong>，自动更新交给微软商店。
           </p>
           <div class="dl-meta">
             <span class="dl-filename" data-asset-name="win65">MiniCat-x64-setup.exe</span>
             <span class="dl-size" data-asset-size="win65">1.62 MB</span>
           </div>
           <div class="dl-actions">
-            <a class="btn-lime btn-full" data-dl-primary="win65" data-reward-download data-platform="Windows" href="https://github.com/xpfyg/minicat/releases/latest/download/MiniCat-x64-setup.exe" target="_blank" rel="noopener">
+            <a class="btn-lime btn-full btn-store" href="https://apps.microsoft.com/detail/9P8XD781VTK2" target="_blank" rel="noopener">
+              从微软商店安装
+              <span class="rec-watermark">推荐</span>
+            </a>
+            <p class="dl-channel-tip">微软商店安装打开不会再出现 SmartScreen「通常不会下载」的提示。</p>
+            <a class="btn-outline btn-full" data-dl-primary="win65" data-reward-download data-platform="Windows" href="https://github.com/xpfyg/minicat/releases/latest/download/MiniCat-x64-setup.exe" target="_blank" rel="noopener">
               从 GitHub 下载 Windows 版 →
             </a>
           </div>
@@ -296,7 +318,12 @@
             <span class="dl-size" data-asset-size="macos">5.50 MB</span>
           </div>
           <div class="dl-actions">
-            <a class="btn-solid btn-full" data-dl-primary="macos" data-reward-download data-platform="macOS" href="https://github.com/xpfyg/minicat/releases/latest/download/MiniCat-macos-universal.dmg" target="_blank" rel="noopener">
+            <button class="btn-lime btn-full" type="button" data-pan-open aria-haspopup="dialog">
+              通过夸克网盘下载
+              <span class="rec-watermark">推荐</span>
+            </button>
+            <p class="dl-channel-tip">网盘获取的安装包已完成苹果官方签名，打开不会再提示「未知开发者」。</p>
+            <a class="btn-outline btn-full" data-dl-primary="macos" data-reward-download data-platform="macOS" href="https://github.com/xpfyg/minicat/releases/latest/download/MiniCat-macos-universal.dmg" target="_blank" rel="noopener">
               从 GitHub 下载 macOS 版 →
             </a>
           </div>
