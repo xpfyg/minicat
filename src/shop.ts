@@ -136,6 +136,7 @@ let posterCeremonyRaf = 0;
 let posterLiveInProgress = false;
 let triggerManualSnapFn: (() => void) | null = null;
 let latestPosterShareUrl = OFFICIAL_SHARE_URL;
+let sessionDevPasscode = '';
 
 const canvas = document.getElementById('shop-preview-canvas') as HTMLCanvasElement;
 const engine = new MiniCatEngine(canvas, { embedded: true });
@@ -1117,8 +1118,139 @@ async function bootstrapShop(): Promise<void> {
   document.getElementById('poster-modal')?.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).id === 'poster-modal') closePosterModal();
   });
+
+  // Hidden 7-tap developer vault backdoor on top-left brand icon
+  const devModal = document.getElementById('dev-vault-modal');
+  const devAuthForm = document.getElementById('dev-auth-form') as HTMLFormElement | null;
+  const devPassInput = document.getElementById('dev-pass-input') as HTMLInputElement | null;
+  const devToolsPane = document.getElementById('dev-tools-pane');
+  const devStatusLine = document.getElementById('dev-status-line');
+  const devCustomInput = document.getElementById('dev-custom-amount') as HTMLInputElement | null;
+
+  const syncDevModalState = () => {
+    const unlocked = sessionDevPasscode.length > 0;
+    devAuthForm?.classList.toggle('hidden', unlocked);
+    devToolsPane?.classList.toggle('hidden', !unlocked);
+    if (devStatusLine) {
+      devStatusLine.textContent = unlocked && wallet
+        ? `当前余额 ${wallet.coins.toLocaleString()} 条 · 陪伴等级 Lv.${wallet.intimacyLevel}`
+        : '验证开发者口令后可发放测试小鱼干与调试状态';
+    }
+  };
+
+  const closeDevModal = () => {
+    devModal?.classList.add('hidden');
+  };
+
+  let brandTapCount = 0;
+  let lastBrandTapAt = 0;
+  const brandEl = document.getElementById('brand-icon');
+  brandEl?.addEventListener('click', () => {
+    const now = performance.now();
+    if (now - lastBrandTapAt > 550) {
+      brandTapCount = 0;
+    }
+    lastBrandTapAt = now;
+    brandTapCount += 1;
+    if (brandTapCount >= 5 && brandTapCount < 7) {
+      brandEl.classList.add('dev-pulse');
+      window.setTimeout(() => brandEl.classList.remove('dev-pulse'), 110);
+    }
+    if (brandTapCount >= 7) {
+      brandTapCount = 0;
+      syncDevModalState();
+      devModal?.classList.remove('hidden');
+      if (!sessionDevPasscode) {
+        window.setTimeout(() => devPassInput?.focus(), 40);
+      }
+    }
+  });
+
+  document.getElementById('btn-close-dev')?.addEventListener('click', closeDevModal);
+  devModal?.addEventListener('click', (e) => {
+    if ((e.target as HTMLElement).id === 'dev-vault-modal') closeDevModal();
+  });
+
+  const runDevVaultAction = async (action: string, amount = 0) => {
+    if (!sessionDevPasscode) return;
+    try {
+      const snap = await invoke<WalletSnapshot>('dev_vault_exec', {
+        passcode: sessionDevPasscode,
+        action,
+        amount: Math.max(0, Math.floor(amount)),
+      });
+      wallet = snap;
+      syncWalletUI();
+      syncPreviewEngine();
+      renderCatalog();
+      syncDevModalState();
+      if (snap.bonusReason) {
+        showShopToast(snap.bonusReason);
+      }
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : String(err);
+      if (msg.includes('口令')) {
+        sessionDevPasscode = '';
+        syncDevModalState();
+      }
+      showShopToast(msg, true);
+    }
+  };
+
+  devAuthForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = (devPassInput?.value || '').trim();
+    if (!code) return;
+    const btn = document.getElementById('btn-dev-unlock') as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const snap = await invoke<WalletSnapshot>('dev_vault_exec', {
+        passcode: code,
+        action: 'verify',
+        amount: 0,
+      });
+      sessionDevPasscode = code;
+      if (devPassInput) devPassInput.value = '';
+      wallet = snap;
+      syncDevModalState();
+      showShopToast('开发者金库已解锁');
+    } catch (err) {
+      showShopToast(typeof err === 'string' ? err : String(err), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  devToolsPane?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-dev-act]');
+    if (!btn?.dataset.devAct) return;
+    const amt = Number(btn.dataset.devAmt || '0');
+    void runDevVaultAction(btn.dataset.devAct, Number.isFinite(amt) ? amt : 0);
+  });
+
+  document.getElementById('btn-dev-add-custom')?.addEventListener('click', () => {
+    const val = Number(devCustomInput?.value || '0');
+    if (!Number.isFinite(val) || val <= 0) {
+      showShopToast('请输入大于 0 的数量', true);
+      return;
+    }
+    void runDevVaultAction('add_coins', val);
+  });
+
+  document.getElementById('btn-dev-set-custom')?.addEventListener('click', () => {
+    const val = Number(devCustomInput?.value || '0');
+    if (!Number.isFinite(val) || val < 0) {
+      showShopToast('请输入有效的非负整数', true);
+      return;
+    }
+    void runDevVaultAction('set_coins', val);
+  });
+
   window.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') closePosterModal();
+    if (e.key === 'Escape') {
+      closeDevModal();
+      closePosterModal();
+    }
   });
 
   const copyTextWithToast = async (text: string, okMsg: string) => {

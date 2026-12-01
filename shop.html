@@ -168,6 +168,60 @@
       </div>
     </div>
 
+    <div class="dev-modal hidden" id="dev-vault-modal" role="dialog" aria-modal="true" aria-label="开发者金库">
+      <div class="dev-dialog">
+        <div class="dev-head">
+          <div>
+            <h3 class="dev-title">开发者金库</h3>
+            <p class="dev-sub" id="dev-status-line">验证开发者口令后可发放测试小鱼干与调试状态</p>
+          </div>
+          <button class="poster-close-btn" id="btn-close-dev" type="button" aria-label="关闭">×</button>
+        </div>
+
+        <form class="dev-auth-pane" id="dev-auth-form">
+          <input
+            class="dev-input"
+            id="dev-pass-input"
+            type="password"
+            placeholder="输入开发者口令"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button class="btn-primary btn-equip dev-submit-btn" id="btn-dev-unlock" type="submit">验证</button>
+        </form>
+
+        <div class="dev-tools-pane hidden" id="dev-tools-pane">
+          <div class="dev-section">
+            <span class="poster-label">快捷加小鱼干</span>
+            <div class="dev-btn-grid">
+              <button class="dev-chip-btn gold" type="button" data-dev-act="add_coins" data-dev-amt="1000">+1,000</button>
+              <button class="dev-chip-btn gold" type="button" data-dev-act="add_coins" data-dev-amt="10000">+10,000</button>
+              <button class="dev-chip-btn gold" type="button" data-dev-act="add_coins" data-dev-amt="50000">+50,000</button>
+            </div>
+          </div>
+
+          <div class="dev-section">
+            <span class="poster-label">自定义鱼干数量</span>
+            <div class="dev-custom-row">
+              <input class="dev-input" id="dev-custom-amount" type="number" min="0" max="99999999" step="100" value="5000" />
+              <button class="dev-chip-btn lime" id="btn-dev-add-custom" type="button">增加</button>
+              <button class="dev-chip-btn" id="btn-dev-set-custom" type="button">设为该值</button>
+            </div>
+          </div>
+
+          <div class="dev-section">
+            <span class="poster-label">状态联调快捷开关</span>
+            <div class="dev-btn-grid two-col">
+              <button class="dev-chip-btn" type="button" data-dev-act="max_intimacy" data-dev-amt="0">解锁全部动作 (Lv.7)</button>
+              <button class="dev-chip-btn" type="button" data-dev-act="reset_intimacy" data-dev-amt="0">重置动作 (Lv.1)</button>
+              <button class="dev-chip-btn" type="button" data-dev-act="trigger_strike" data-dev-amt="0">模拟今日满额罢工</button>
+              <button class="dev-chip-btn" type="button" data-dev-act="reset_daily" data-dev-amt="0">重置今日额度与奖励</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="shop-toast hidden" id="shop-toast" role="status" aria-live="polite"></div>
 
     <script type="module" src="/src/shop.ts"></script>

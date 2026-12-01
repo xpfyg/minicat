@@ -518,6 +518,22 @@ fn purchase_shop_item(app: AppHandle, item_id: String) -> Result<economy::Wallet
     Ok(snap)
 }
 
+#[tauri::command]
+async fn dev_vault_exec(
+    app: AppHandle,
+    passcode: String,
+    action: String,
+    amount: u64,
+) -> Result<economy::WalletSnapshot, String> {
+    let snap = tauri::async_runtime::spawn_blocking(move || {
+        economy::dev_vault_exec(&passcode, &action, amount)
+    })
+    .await
+    .map_err(|e| format!("执行失败: {}", e))??;
+    let _ = app.emit("mini-wallet", snap.clone());
+    Ok(snap)
+}
+
 pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("shop") {
         let _ = win.unminimize();
@@ -1988,6 +2004,7 @@ pub fn run() {
             claim_poster_bonus,
             record_intimacy_interaction,
             purchase_shop_item,
+            dev_vault_exec,
             open_shop_window,
             quit_app,
         ])
