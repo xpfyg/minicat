@@ -1462,6 +1462,170 @@ main {
   color: var(--ink-2);
 }
 
+/* Skin shop */
+.shop-split {
+  grid-template-columns: 1fr 1.06fr;
+}
+
+.shop-entry-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1.5px dashed rgba(23, 19, 15, 0.42);
+  border-radius: 2px;
+  padding: 8px 12px;
+  background: var(--paper-3);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.shop-mock {
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  background: var(--paper-2);
+  box-shadow: 7px 7px 0 rgba(23, 19, 15, 0.16);
+  overflow: hidden;
+}
+
+.shop-mock-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1.5px solid var(--ink);
+  background: var(--paper-3);
+}
+
+.shop-mock-dots {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.shop-mock-dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid var(--ink);
+  background: var(--paper-2);
+}
+
+.shop-mock-dots i:first-child {
+  background: var(--accent);
+}
+
+.shop-mock-title {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.shop-mock-wallet {
+  margin-left: auto;
+  padding: 2px 9px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: var(--gold);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.shop-mock-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 10px 12px;
+  border-bottom: 1px dashed rgba(23, 19, 15, 0.28);
+}
+
+.shop-mock-tab {
+  padding: 3px 8px;
+  border: 1px solid rgba(23, 19, 15, 0.3);
+  border-radius: 999px;
+  background: var(--paper-2);
+  font-size: 10px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.shop-mock-tab.active {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper-2);
+}
+
+.shop-mock-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+}
+
+.shop-mock-item {
+  padding: 8px;
+  border: 1.5px solid var(--ink);
+  border-radius: 3px;
+  background: var(--paper-3);
+  box-shadow: 2px 2px 0 rgba(23, 19, 15, 0.16);
+}
+
+.shop-mock-icon {
+  font-size: 20px;
+  line-height: 1.2;
+}
+
+.shop-mock-name {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.shop-mock-foot {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.shop-mock-rarity {
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.08em;
+  padding: 1px 4px;
+  border: 1px solid var(--ink);
+  border-radius: 2px;
+  color: var(--ink);
+}
+
+.shop-mock-rarity.r-starter {
+  background: var(--paper-2);
+}
+
+.shop-mock-rarity.r-rare {
+  background: rgba(36, 92, 76, 0.22);
+}
+
+.shop-mock-rarity.r-epic {
+  background: var(--accent-soft);
+}
+
+.shop-mock-rarity.r-legendary {
+  background: var(--gold);
+}
+
+.shop-mock-price {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
 /* MCP */
 .prompt-chips {
   margin-top: 24px;
@@ -1764,6 +1928,9 @@ footer {
   }
   .bento-4 {
     grid-template-columns: 1fr;
+  }
+  .shop-mock-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .cli-pill {
     width: 100%;
