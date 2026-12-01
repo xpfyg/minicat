@@ -296,17 +296,25 @@ fn extract_tag_from_release_url(url: &str) -> Result<String, String> {
 
 pub fn check_latest_update() -> Result<UpdateInfo, String> {
     if is_msix_store_package() {
+        let (latest_clean, has_update) = match fetch_latest_tag_name() {
+            Ok(tag) => {
+                let clean = tag.trim_start_matches(['v', 'V']).to_string();
+                let newer = is_newer_version(&clean, CURRENT_VERSION);
+                (clean, newer)
+            }
+            Err(_) => (CURRENT_VERSION.to_string(), false),
+        };
         return Ok(UpdateInfo {
             current_version: CURRENT_VERSION.to_string(),
-            latest_version: CURRENT_VERSION.to_string(),
-            has_update: false,
-            release_url: REPO_RELEASES_PAGE.to_string(),
+            latest_version: latest_clean,
+            has_update,
+            release_url: "ms-windows-store://downloadsandupdates".to_string(),
             asset_name: None,
             download_url: None,
             asset_sha256: None,
             asset_size: None,
             install_kind: "windows-msix".to_string(),
-            notes_summary: "当前为 Microsoft Store 版本，应用更新由 Microsoft Store 自动管理。".to_string(),
+            notes_summary: "当前为 Microsoft Store 版本，应用更新由 Microsoft Store 审核推送。".to_string(),
         });
     }
 

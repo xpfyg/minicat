@@ -147,28 +147,32 @@ body {
 .poster-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 18px;
   border-radius: 999px;
-  background: linear-gradient(135deg, rgba(200, 245, 56, 0.2), rgba(56, 189, 248, 0.16));
-  border: 1px solid rgba(200, 245, 56, 0.48);
+  background: linear-gradient(135deg, rgba(200, 245, 56, 0.24), rgba(56, 189, 248, 0.2));
+  border: 1.5px solid rgba(200, 245, 56, 0.62);
   color: var(--lime);
-  font-size: 12px;
-  font-weight: 700;
+  font-size: 13.5px;
+  font-weight: 800;
   cursor: pointer;
+  user-select: none;
+  box-shadow: 0 4px 14px rgba(200, 245, 56, 0.14);
   transition: all 0.14s ease;
 }
 
 .poster-pill:hover {
-  background: linear-gradient(135deg, rgba(200, 245, 56, 0.32), rgba(56, 189, 248, 0.24));
+  background: linear-gradient(135deg, rgba(200, 245, 56, 0.36), rgba(56, 189, 248, 0.28));
   color: #ffffff;
   transform: translateY(-1px);
 }
 
 .poster-pill-bonus {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 800;
-  padding: 1px 6px;
+  padding: 2px 7px;
   border-radius: 999px;
   background: linear-gradient(135deg, #fde047, #f59e0b);
   color: #181408;
@@ -178,16 +182,25 @@ body {
 .donate-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 12px;
+  justify-content: center;
+  gap: 6px;
+  min-height: 38px;
+  padding: 8px 15px;
   border-radius: 999px;
   background: linear-gradient(135deg, rgba(244, 114, 182, 0.2), rgba(251, 113, 133, 0.14));
   border: 1px solid rgba(244, 114, 182, 0.45);
   color: #fbcfe8;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   cursor: pointer;
+  user-select: none;
   transition: all 0.14s ease;
+}
+
+button > svg,
+button > span,
+.daily-task-box.clickable-task > * {
+  pointer-events: none;
 }
 
 .donate-pill:hover {
@@ -407,14 +420,23 @@ body {
 }
 
 .daily-task-box.clickable-task {
-  margin-top: 7px;
+  margin-top: 8px;
+  padding: 11px 12px;
+  border-style: solid;
+  border-color: rgba(200, 245, 56, 0.34);
+  background: rgba(200, 245, 56, 0.06);
+  font-size: 12px;
+  font-weight: 600;
+  color: #f1f5f9;
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  user-select: none;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
 }
 
 .daily-task-box.clickable-task:hover {
-  border-color: rgba(200, 245, 56, 0.55);
-  background: rgba(200, 245, 56, 0.07);
+  border-color: rgba(200, 245, 56, 0.68);
+  background: rgba(200, 245, 56, 0.13);
+  transform: translateY(-1px);
 }
 
 .task-badge {

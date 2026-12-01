@@ -137,6 +137,10 @@ let posterLiveInProgress = false;
 let triggerManualSnapFn: (() => void) | null = null;
 let latestPosterShareUrl = OFFICIAL_SHARE_URL;
 let sessionDevPasscode = '';
+let lastRenderedOwnedKey = '__init__';
+let lastRenderedIntimacyLevel = -1;
+let lastPosterBtnClaimed: boolean | null = null;
+let lastFlowPillLabel = '';
 
 const canvas = document.getElementById('shop-preview-canvas') as HTMLCanvasElement;
 const engine = new MiniCatEngine(canvas, { embedded: true });
@@ -463,7 +467,10 @@ function syncWalletUI(): void {
   if (flowEl) {
     const mult = wallet.flowMultiplier;
     const label = mult > 1.05 ? `心流 ${mult}x · ${wallet.flowMinutes}m` : '心流 1.0x';
-    flowEl.innerHTML = `${UI_ICONS.bolt}<span>${label}</span>`;
+    if (label !== lastFlowPillLabel) {
+      lastFlowPillLabel = label;
+      flowEl.innerHTML = `${UI_ICONS.bolt}<span>${label}</span>`;
+    }
     flowEl.classList.toggle('active', mult > 1.05);
   }
   const workCap = wallet.dailyWorkCoinCap || 2_000;
@@ -502,7 +509,8 @@ function syncWalletUI(): void {
     posterBadgeEl.textContent = wallet.posterBonusClaimedToday ? '今日已领' : '可领 +200';
     posterBadgeEl.classList.toggle('done', wallet.posterBonusClaimedToday);
   }
-  if (openPosterBtn) {
+  if (openPosterBtn && lastPosterBtnClaimed !== wallet.posterBonusClaimedToday) {
+    lastPosterBtnClaimed = wallet.posterBonusClaimedToday;
     openPosterBtn.innerHTML = wallet.posterBonusClaimedToday
       ? `${UI_ICONS.poster}<span>下班打卡</span>`
       : `${UI_ICONS.poster}<span>下班打卡</span><span class="poster-pill-bonus">+200</span>`;
@@ -567,9 +575,21 @@ function renderActionCatalog(grid: HTMLElement): void {
   }
 }
 
+function syncCatalogAffordability(): void {
+  const coins = wallet?.coins ?? 0;
+  document.querySelectorAll<HTMLButtonElement>('#catalog-grid .btn-buy[data-price]').forEach((btn) => {
+    const price = Number(btn.dataset.price || '0');
+    btn.disabled = coins < price;
+  });
+}
+
 function renderCatalog(): void {
   const grid = document.getElementById('catalog-grid');
   if (!grid) return;
+  if (wallet) {
+    lastRenderedOwnedKey = [...wallet.ownedItems].sort().join(',');
+    lastRenderedIntimacyLevel = wallet.intimacyLevel;
+  }
   grid.innerHTML = '';
 
   if (activeFilter === 'action') {
@@ -612,19 +632,19 @@ function renderCatalog(): void {
 
     let primaryBtnHtml = '';
     if (!owned) {
-      primaryBtnHtml = `<button class="btn-primary btn-buy" data-buy="${item.id}" ${
+      primaryBtnHtml = `<button class="btn-primary btn-buy" type="button" data-buy="${item.id}" data-price="${item.price}" ${
         canAfford ? '' : 'disabled'
       }>${UI_ICONS.coin}<span>${item.price.toLocaleString()} 兑换</span></button>`;
     } else if (equipped) {
       const canUnequip =
         item.category === 'accessory' || item.category === 'neckwear' || item.category === 'prop';
       primaryBtnHtml = canUnequip
-        ? `<button class="btn-primary btn-equipped" data-unequip="${item.id}">${UI_ICONS.check}<span>${
+        ? `<button class="btn-primary btn-equipped" type="button" data-unequip="${item.id}">${UI_ICONS.check}<span>${
             item.category === 'prop' ? '摆放中 · 收起' : '穿戴中 · 卸下'
           }</span></button>`
-        : `<button class="btn-primary btn-equipped" disabled>${UI_ICONS.check}<span>使用中</span></button>`;
+        : `<button class="btn-primary btn-equipped" type="button" disabled>${UI_ICONS.check}<span>使用中</span></button>`;
     } else {
-      primaryBtnHtml = `<button class="btn-primary btn-equip" data-equip="${item.id}">立即使用</button>`;
+      primaryBtnHtml = `<button class="btn-primary btn-equip" type="button" data-equip="${item.id}">立即使用</button>`;
     }
 
     card.innerHTML = `
@@ -966,7 +986,7 @@ function mountPosterControls(): void {
     triggerManualSnapFn?.();
   });
 
-  document.getElementById('poster-canvas')?.addEventListener('click', () => {
+  document.querySelector('.poster-preview-pane')?.addEventListener('click', () => {
     if (posterLiveInProgress && triggerManualSnapFn) {
       triggerManualSnapFn();
     } else {
@@ -1018,7 +1038,15 @@ async function bootstrapShop(): Promise<void> {
   await listen<WalletSnapshot>('mini-wallet', (ev) => {
     wallet = ev.payload;
     syncWalletUI();
-    renderCatalog();
+    const nextOwnedKey = [...wallet.ownedItems].sort().join(',');
+    if (
+      nextOwnedKey !== lastRenderedOwnedKey ||
+      wallet.intimacyLevel !== lastRenderedIntimacyLevel
+    ) {
+      renderCatalog();
+    } else {
+      syncCatalogAffordability();
+    }
   });
 
   await listen<AppSettings>('mini-settings', (ev) => {

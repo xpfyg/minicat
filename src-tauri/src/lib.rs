@@ -1119,14 +1119,118 @@ pub fn win_restart_as_admin(app: AppHandle) {
 }
 
 #[cfg(windows)]
-fn win_wait_for_previous_pid_if_requested() {
+mod win_single_instance {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tauri::{AppHandle, Emitter, Manager};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn CreateEventW(
+            lp_event_attributes: *const c_void,
+            b_manual_reset: i32,
+            b_initial_state: i32,
+            lp_name: *const u16,
+        ) -> *mut c_void;
+        fn SetEvent(h_event: *mut c_void) -> i32;
+        fn WaitForSingleObject(h_handle: *mut c_void, dw_milliseconds: u32) -> u32;
+        fn GetLastError() -> u32;
+        fn CloseHandle(h_object: *mut c_void) -> i32;
+    }
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const WAIT_OBJECT_0: u32 = 0;
+    const INFINITE: u32 = 0xFFFF_FFFF;
+
+    static HELD_MUTEX: AtomicUsize = AtomicUsize::new(0);
+
+    fn wide_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Returns `true` if this process is the primary single instance, or `false` if another
+    /// instance is already running in this Windows user session (after signaling it to wake).
+    pub fn acquire_or_notify_existing(allow_brief_handoff_retry: bool) -> bool {
+        let mutex_name = wide_nul("Local\\MiniCatPet_SingleInstance_Mutex");
+        let event_name = wide_nul("Local\\MiniCatPet_Activate_Event");
+        let attempts = if allow_brief_handoff_retry { 10 } else { 1 };
+
+        for attempt in 0..attempts {
+            unsafe {
+                let h = CreateMutexW(std::ptr::null(), 0, mutex_name.as_ptr());
+                if h.is_null() {
+                    return true;
+                }
+                if GetLastError() != ERROR_ALREADY_EXISTS {
+                    HELD_MUTEX.store(h as usize, Ordering::SeqCst);
+                    return true;
+                }
+                let _ = CloseHandle(h);
+            }
+            if attempt + 1 < attempts {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        }
+
+        unsafe {
+            let ev = CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr());
+            if !ev.is_null() {
+                let _ = SetEvent(ev);
+                let _ = CloseHandle(ev);
+            }
+        }
+        false
+    }
+
+    pub fn start_activation_listener(app: AppHandle, paused_guard: Arc<AtomicBool>) {
+        std::thread::spawn(move || {
+            let event_name = wide_nul("Local\\MiniCatPet_Activate_Event");
+            let ev = unsafe { CreateEventW(std::ptr::null(), 0, 0, event_name.as_ptr()) };
+            if ev.is_null() {
+                return;
+            }
+            loop {
+                let rc = unsafe { WaitForSingleObject(ev, INFINITE) };
+                if rc != WAIT_OBJECT_0 {
+                    std::thread::sleep(Duration::from_secs(1));
+                    continue;
+                }
+                if paused_guard.swap(false, Ordering::SeqCst) {
+                    crate::input_hook::set_hooks_paused(false);
+                }
+                if !crate::is_pet_visible(&app) {
+                    crate::set_pet_visible(&app, true);
+                }
+                if let Some(shop_win) = app.get_webview_window("shop") {
+                    let _ = shop_win.unminimize();
+                    let _ = shop_win.show();
+                    let _ = shop_win.set_focus();
+                } else {
+                    let _ = app.emit("mini-instance-wake", ());
+                }
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+fn win_wait_for_previous_pid_if_requested() -> bool {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 
     const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
+    let mut waited = false;
     let mut args = std::env::args();
     while let Some(arg) = args.next() {
         if arg == "--wait-pid" {
+            waited = true;
             if let Some(pid_str) = args.next() {
                 if let Ok(pid) = pid_str.parse::<u32>() {
                     if pid != 0 && pid != std::process::id() {
@@ -1144,6 +1248,7 @@ fn win_wait_for_previous_pid_if_requested() {
             break;
         }
     }
+    waited
 }
 
 #[cfg(target_os = "macos")]
@@ -1810,7 +1915,10 @@ fn linux_configure_display_env() {
 pub fn run() {
     #[cfg(windows)]
     {
-        win_wait_for_previous_pid_if_requested();
+        let handoff = win_wait_for_previous_pid_if_requested();
+        if !win_single_instance::acquire_or_notify_existing(handoff) {
+            return;
+        }
         win_configure_local_webview2_runtime();
     }
     #[cfg(target_os = "linux")]
@@ -1913,6 +2021,11 @@ pub fn run() {
             }
 
             tray::setup_tray(&handle, &s)?;
+            #[cfg(windows)]
+            win_single_instance::start_activation_listener(
+                handle.clone(),
+                paused_for_setup.clone(),
+            );
             input_hook::start_global_hooks(handle.clone());
             media::start_media_watcher(handle.clone());
             privacy::start_password_privacy_watcher(

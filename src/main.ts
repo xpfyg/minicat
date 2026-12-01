@@ -77,7 +77,7 @@ interface UpdateProgressEvent {
   info: UpdateInfo | null;
 }
 
-let appVersion = '5.1.2';
+let appVersion = '5.1.3';
 let latestUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let dismissedVersion: string | null = null;
@@ -358,20 +358,30 @@ function handleUpdateProgressEvent(ev: UpdateProgressEvent, fromManual = false):
       updateBusy = false;
       if (latestUpdateInfo?.hasUpdate) {
         const ver = latestUpdateInfo.latestVersion;
+        const isMsix = latestUpdateInfo.installKind === 'windows-msix';
         setUpdateHint(`⬆ v${ver}`, 'ready');
         if (fromManual || dismissedVersion !== ver) {
-          showUpdateToast(`✨ 发现新版本 v${ver}`, {
-            showInstall: Boolean(latestUpdateInfo.downloadUrl),
-            showOpen: !latestUpdateInfo.downloadUrl,
-          });
+          btnToastOpenEl.textContent = isMsix ? '微软商店' : '发布页';
+          showUpdateToast(
+            isMsix ? `✨ 远端最新 v${ver}（商店版请点右侧进微软商店更新）` : `✨ 发现新版本 v${ver}`,
+            {
+              showInstall: !isMsix && Boolean(latestUpdateInfo.downloadUrl),
+              showOpen: isMsix || !latestUpdateInfo.downloadUrl,
+            },
+          );
         }
       }
       break;
-    case 'up_to_date':
+    case 'up_to_date': {
       updateBusy = false;
+      const isMsix = latestUpdateInfo?.installKind === 'windows-msix';
       setUpdateHint(`✓ v${appVersion}`);
-      showUpdateToast(`✓ 已是最新版本 v${appVersion}`, { autoHideMs: 2600 });
+      showUpdateToast(
+        isMsix ? `✓ 当前 v${appVersion}（商店版由微软商店推送更新）` : `✓ 已是最新版本 v${appVersion}`,
+        { autoHideMs: 3000 },
+      );
       break;
+    }
     case 'downloading':
     case 'verifying':
     case 'installing':
@@ -470,6 +480,10 @@ async function bootstrap(): Promise<void> {
 
   await listen<UpdateProgressEvent>('mini-update-status', (ev) => {
     handleUpdateProgressEvent(ev.payload, false);
+  });
+
+  await listen('mini-instance-wake', () => {
+    showUpdateToast('🐾 MiniCat 已在桌面运行中', { autoHideMs: 2200 });
   });
 
   btnToastInstallEl.addEventListener('click', (e) => {
