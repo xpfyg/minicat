@@ -2268,12 +2268,25 @@ footer {
   color: var(--ink-2);
 }
 
+.pan-banner-btns {
+  display: inline-flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
 @media (max-width: 640px) {
   .pan-banner {
     align-items: stretch;
   }
 
-  .pan-banner .btn-lime {
+  .pan-banner-btns {
+    width: 100%;
+    flex-direction: column;
+  }
+
+  .pan-banner-btns .btn-lime,
+  .pan-banner-btns .btn-outline {
     width: 100%;
     justify-content: center;
   }

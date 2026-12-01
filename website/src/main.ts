@@ -942,6 +942,40 @@ function initPanModal(): void {
   });
 }
 
+function initBaiduModal(): void {
+  const modal = document.getElementById('baidu-modal');
+  const copyBtn = document.getElementById('baidu-copy-btn');
+  const openers = Array.from(document.querySelectorAll<HTMLElement>('[data-baidu-open]'));
+  if (!modal || openers.length === 0) return;
+
+  bindModal(modal, openers);
+
+  const shareText =
+    '通过网盘分享的文件：MiniCat 安装包\n链接: https://pan.baidu.com/s/1-g2-JfPjSIHqzkTEqfNc9w?pwd=k9f8 提取码: k9f8\n复制这段内容后打开百度网盘手机App，操作更方便哦';
+
+  copyBtn?.addEventListener('click', async () => {
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(shareText);
+      copied = true;
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = shareText;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      copied = document.execCommand('copy');
+      textarea.remove();
+    }
+    const original = '复制整段文案';
+    copyBtn.textContent = copied ? '已复制 ✓' : '复制失败，请长按链接';
+    window.setTimeout(() => {
+      copyBtn.textContent = original;
+    }, 1800);
+  });
+}
+
 function initRewardModal(): void {
   const modal = document.getElementById('reward-modal');
   if (!modal) return;
@@ -1033,6 +1067,7 @@ applyReleaseUI(DEFAULT_RELEASE_TAG, buildDefaultAssets());
 initPlayground();
 initMcpCodeTabs();
 initPanModal();
+initBaiduModal();
 initRewardModal();
 initPolish();
 void syncGithubMetadata();
