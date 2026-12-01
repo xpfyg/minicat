@@ -77,7 +77,7 @@ interface UpdateProgressEvent {
   info: UpdateInfo | null;
 }
 
-let appVersion = '5.1.0';
+let appVersion = '5.1.1';
 let latestUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let dismissedVersion: string | null = null;
@@ -762,7 +762,9 @@ async function bootstrap(): Promise<void> {
 
     switch (target.dataset.action) {
       case 'open-shop':
-        void invoke('open_shop_window');
+        void invoke('open_shop_window').catch((err) => {
+          showUpdateToast(`⚠ ${typeof err === 'string' ? err : String(err)}`, { autoHideMs: 3600 });
+        });
         closeContextMenu();
         break;
       case 'toggle-privacy':

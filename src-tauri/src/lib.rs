@@ -435,6 +435,12 @@ fn save_poster_image(data_url: String, file_name: String) -> Result<String, Stri
             .arg(&full_path)
             .spawn();
     }
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{}", full_path.to_string_lossy()))
+            .spawn();
+    }
     Ok(full_path.to_string_lossy().to_string())
 }
 
@@ -519,15 +525,37 @@ pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
         let _ = win.set_focus();
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(app, "shop", tauri::WebviewUrl::App("shop.html".into()))
-        .title("MiniCat 皮肤商城")
-        .inner_size(980.0, 680.0)
-        .min_inner_size(800.0, 560.0)
-        .resizable(true)
-        .decorations(true)
-        .transparent(false)
-        .center()
-        .focused(true)
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "shop",
+        tauri::WebviewUrl::App("shop.html".into()),
+    )
+    .title("MiniCat 皮肤商城")
+    .inner_size(960.0, 640.0)
+    .min_inner_size(780.0, 520.0)
+    .prevent_overflow()
+    .resizable(true)
+    .decorations(true)
+    .transparent(false)
+    .center()
+    .focused(true)
+    .enable_clipboard_access();
+
+    // CRITICAL on Windows WebView2: every window sharing the default UserDataFolder MUST pass
+    // byte-for-byte identical `additional_browser_args` as the first ("main") window, otherwise
+    // `CreateCoreWebView2EnvironmentWithOptions` fails with `0x8007139F` (ERROR_INVALID_STATE).
+    if let Some(args) = app
+        .config()
+        .app
+        .windows
+        .first()
+        .and_then(|w| w.additional_browser_args.as_deref())
+    {
+        builder = builder.additional_browser_args(args);
+    }
+
+    builder
         .build()
         .map(|_| ())
         .map_err(|e| format!("无法打开皮肤商城窗口: {}", e))
@@ -1172,6 +1200,7 @@ fn start_hit_test_loop(
         let mut cached_visible = true;
         let mut cached_sf: f64 = 1.0;
         let mut cached_rect: Option<(i32, i32, f64, f64)> = None;
+        let mut cached_shop_rect: Option<(i32, i32, i32, i32)> = None;
         let mut last_geom_refresh = Instant::now() - Duration::from_secs(5);
         let mut next_sleep_ms: u64 = 33;
         #[cfg(windows)]
@@ -1250,6 +1279,17 @@ fn start_hit_test_loop(
                 if let Some(r) = next_rect {
                     cached_rect = Some(r);
                 }
+                cached_shop_rect = app.get_webview_window("shop").and_then(|sw| {
+                    if !sw.is_visible().unwrap_or(false) || sw.is_minimized().unwrap_or(false) {
+                        return None;
+                    }
+                    match (sw.outer_position(), sw.outer_size()) {
+                        (Ok(p), Ok(s)) if s.width > 0 && s.height > 0 => {
+                            Some((p.x, p.y, s.width as i32, s.height as i32))
+                        }
+                        _ => None,
+                    }
+                });
                 last_geom_refresh = Instant::now();
             }
 
@@ -1382,8 +1422,11 @@ fn start_hit_test_loop(
             let pet_rx = (rx - pet_x0) / pet_w_frac;
             let pet_ry = (ry - pet_y0) / pet_h_frac;
             let inside_pet = pet_rx >= 0.0 && pet_rx <= 1.0 && pet_ry >= 0.0 && pet_ry <= 1.0;
+            let cursor_in_shop = cached_shop_rect
+                .map(|(sx, sy, sw, sh)| cx >= sx && cx <= sx + sw && cy >= sy && cy <= sy + sh)
+                .unwrap_or(false);
 
-            let (over_interactive, raw_over_cat) = if inside_pet {
+            let (over_interactive, raw_over_cat) = if inside_pet && !cursor_in_shop {
                 is_over_interactive_silhouette(pet_rx, pet_ry, is_108)
             } else {
                 (false, false)
@@ -1470,9 +1513,9 @@ fn start_hit_test_loop(
                 let _ = app.emit(
                     "mini-cursor",
                     WindowCursorInfo {
-                        rel_x: pet_rx,
-                        rel_y: pet_ry,
-                        inside_window: inside_pet,
+                        rel_x: if cursor_in_shop { -1.0 } else { pet_rx },
+                        rel_y: if cursor_in_shop { -1.0 } else { pet_ry },
+                        inside_window: inside_pet && !cursor_in_shop,
                         over_cat,
                         alt_override,
                     },
