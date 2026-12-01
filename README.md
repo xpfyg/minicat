@@ -6,7 +6,7 @@
 
 一只住在桌面上的打字小黑猫。透明、置顶、极轻量，你敲键盘它就跟着敲；支持 Windows 与 macOS，内置 7 款皮肤、6 种实时心情、密码防偷窥、65% / 108 键切换和 AI 捏猫。
 
-[官方网站](https://37lj1lcl30ek76wo2d9.traesite.cn/) · [在线试玩](https://37lj1lcl30ek76wo2d9.traesite.cn/#playground) · [下载安装](https://github.com/xpfyg/minicat/releases) · [项目源码](https://github.com/xpfyg/minicat)
+[官方网站](https://minicat.traesite.cn/) · [在线试玩](https://minicat.traesite.cn/#playground) · [下载安装](https://github.com/xpfyg/minicat/releases) · [项目源码](https://github.com/xpfyg/minicat)
 
 ## 这是什么
 
@@ -16,7 +16,7 @@ MiniCat 是一个开源桌面宠物：一只会随着你的键盘和鼠标动作
 
 ## 官网
 
-https://37lj1lcl30ek76wo2d9.traesite.cn/
+https://minicat.traesite.cn/
 
 官网支持在浏览器里直接试玩：切换 7 款皮肤、6 种心情、65% / 108 键布局、正反视角、密码防偷窥和无级缩放，无需安装。
 

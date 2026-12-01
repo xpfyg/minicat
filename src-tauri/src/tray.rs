@@ -1,8 +1,8 @@
 use crate::config::AppSettings;
 use crate::{
-    apply_breed_and_save, apply_keyboard_layout_and_save, apply_keyboard_orientation_and_save,
-    apply_scale_and_save, is_pet_visible, reset_window_position, set_pet_always_on_top,
-    set_pet_visible, shutdown_pet_windows, AppState,
+    apply_keyboard_layout_and_save, apply_keyboard_orientation_and_save, apply_scale_and_save,
+    is_pet_visible, reset_window_position, set_pet_always_on_top, set_pet_visible,
+    shutdown_pet_windows, AppState,
 };
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -21,6 +21,7 @@ fn default_tray_tooltip() -> &'static str {
 
 pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
     let toggle_show = MenuItem::with_id(app, "toggle_show", "显示 / 隐藏小黑猫", true, None::<&str>)?;
+    let open_shop = MenuItem::with_id(app, "open_shop", "皮肤商城（外观 · 装扮 · 键鼠）", true, None::<&str>)?;
     let pause_guard = CheckMenuItem::with_id(
         app,
         "pause_guard",
@@ -94,28 +95,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         true,
         initial.mcp_enabled,
         None::<&str>,
-    )?;
-
-    let breed_black = MenuItem::with_id(app, "breed_black", "经典小黑猫", true, None::<&str>)?;
-    let breed_ragdoll = MenuItem::with_id(app, "breed_ragdoll", "暖奶茶布偶猫", true, None::<&str>)?;
-    let breed_orange = MenuItem::with_id(app, "breed_orange", "大橘猫（虎斑）", true, None::<&str>)?;
-    let breed_calico = MenuItem::with_id(app, "breed_calico", "三花猫", true, None::<&str>)?;
-    let breed_tuxedo = MenuItem::with_id(app, "breed_tuxedo", "奶牛猫", true, None::<&str>)?;
-    let breed_siamese = MenuItem::with_id(app, "breed_siamese", "暹罗猫", true, None::<&str>)?;
-    let breed_dafeiyu = MenuItem::with_id(app, "breed_dafeiyu", "🐳 大肥鱼（鲸鱼娘）", true, None::<&str>)?;
-    let breed_menu = Submenu::with_items(
-        app,
-        "角色外观",
-        true,
-        &[
-            &breed_black,
-            &breed_ragdoll,
-            &breed_orange,
-            &breed_calico,
-            &breed_tuxedo,
-            &breed_siamese,
-            &breed_dafeiyu,
-        ],
     )?;
 
     let scale_25 = MenuItem::with_id(app, "scale_25", "25%（迷你）", true, None::<&str>)?;
@@ -208,6 +187,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         app,
         &[
             &toggle_show,
+            &open_shop,
             &pause_guard,
             &restart_as_admin,
             &sep1,
@@ -216,7 +196,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             &key_bubbles,
             &sound_toggle,
             &always_on_top,
-            &breed_menu,
             &kb_menu,
             &scale_menu,
             &desktop_shortcut,
@@ -234,6 +213,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         app,
         &[
             &toggle_show,
+            &open_shop,
             &pause_guard,
             &sep1,
             &click_through,
@@ -241,7 +221,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             &key_bubbles,
             &sound_toggle,
             &always_on_top,
-            &breed_menu,
             &kb_menu,
             &scale_menu,
             &mac_input_menu,
@@ -259,6 +238,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         app,
         &[
             &toggle_show,
+            &open_shop,
             &pause_guard,
             &sep1,
             &click_through,
@@ -266,7 +246,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             &key_bubbles,
             &sound_toggle,
             &always_on_top,
-            &breed_menu,
             &kb_menu,
             &scale_menu,
             &reset_pos,
@@ -312,6 +291,12 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         .on_menu_event(move |app, event| {
             let state = app.state::<AppState>();
             match event.id().as_ref() {
+                "open_shop" => {
+                    let app_clone = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = crate::open_or_focus_shop_window(&app_clone);
+                    });
+                }
                 "toggle_show" => {
                     if state.paused_guard.load(std::sync::atomic::Ordering::SeqCst) {
                         state
@@ -418,13 +403,6 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let _ = mcp_toggle.set_checked(enabled);
                     let _ = app.emit("mini-settings", s.clone());
                 }
-                "breed_black" => apply_breed_and_save(app, "black"),
-                "breed_ragdoll" => apply_breed_and_save(app, "ragdoll"),
-                "breed_orange" => apply_breed_and_save(app, "orange-tabby"),
-                "breed_calico" => apply_breed_and_save(app, "calico"),
-                "breed_tuxedo" => apply_breed_and_save(app, "tuxedo"),
-                "breed_siamese" => apply_breed_and_save(app, "siamese"),
-                "breed_dafeiyu" => apply_breed_and_save(app, "dafeiyu"),
                 "scale_25" => apply_scale_and_save(app, 0.25),
                 "scale_50" => apply_scale_and_save(app, 0.5),
                 "scale_75" => apply_scale_and_save(app, 0.75),

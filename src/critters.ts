@@ -1,6 +1,24 @@
-export type CritterKind = 'butterfly' | 'bee' | 'bird' | 'dragonfly' | 'ladybug' | 'firefly' | 'bat';
+export type NaturalCritterKind =
+  | 'butterfly'
+  | 'bee'
+  | 'bird'
+  | 'dragonfly'
+  | 'ladybug'
+  | 'firefly'
+  | 'bat';
 
-export const CRITTER_KINDS: CritterKind[] = [
+export type ShopCritterKind =
+  | 'critter-laser'
+  | 'critter-paperplane'
+  | 'critter-sword'
+  | 'critter-ghost'
+  | 'critter-star'
+  | 'critter-fish'
+  | 'critter-ufo';
+
+export type CritterKind = NaturalCritterKind | ShopCritterKind;
+
+export const NATURAL_CRITTER_KINDS: NaturalCritterKind[] = [
   'butterfly',
   'bee',
   'bird',
@@ -8,6 +26,17 @@ export const CRITTER_KINDS: CritterKind[] = [
   'ladybug',
   'firefly',
   'bat',
+];
+
+export const CRITTER_KINDS: CritterKind[] = [
+  ...NATURAL_CRITTER_KINDS,
+  'critter-laser',
+  'critter-paperplane',
+  'critter-sword',
+  'critter-ghost',
+  'critter-star',
+  'critter-fish',
+  'critter-ufo',
 ];
 
 /** Wing-beat speed (radians per second) per critter. */
@@ -19,6 +48,13 @@ export const CRITTER_FLAP_SPEED: Record<CritterKind, number> = {
   ladybug: 34,
   firefly: 24,
   bat: 15,
+  'critter-laser': 22,
+  'critter-paperplane': 10,
+  'critter-sword': 14,
+  'critter-ghost': 9,
+  'critter-star': 15,
+  'critter-fish': 12,
+  'critter-ufo': 11,
 };
 
 /**
@@ -57,6 +93,27 @@ export function drawCritter(
       break;
     case 'bat':
       drawBat(ctx, flap);
+      break;
+    case 'critter-laser':
+      drawLaserDot(ctx, flap, t);
+      break;
+    case 'critter-paperplane':
+      drawPaperPlane(ctx, flap);
+      break;
+    case 'critter-sword':
+      drawFlyingSword(ctx, flap, t);
+      break;
+    case 'critter-ghost':
+      drawMiniGhost(ctx, flap, t);
+      break;
+    case 'critter-star':
+      drawWishStar(ctx, flap, t);
+      break;
+    case 'critter-fish':
+      drawMagicGoldfish(ctx, flap, t);
+      break;
+    case 'critter-ufo':
+      drawMiniUfo(ctx, flap, t);
       break;
   }
   ctx.restore();
@@ -418,5 +475,513 @@ function drawBat(ctx: CanvasRenderingContext2D, flap: number): void {
   ctx.moveTo(0.4, 2.2);
   ctx.lineTo(0.9, 3.6);
   ctx.lineTo(1.4, 2.2);
+  ctx.fill();
+}
+
+function drawCritterSparkle(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  r: number,
+  color: string,
+  alpha = 1,
+): void {
+  if (alpha <= 0.02 || r <= 0.2) return;
+  ctx.save();
+  ctx.globalAlpha *= Math.max(0, Math.min(1, alpha));
+  ctx.translate(x, y);
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(0, -r);
+  ctx.quadraticCurveTo(0, 0, r * 0.9, 0);
+  ctx.quadraticCurveTo(0, 0, 0, r);
+  ctx.quadraticCurveTo(0, 0, -r * 0.9, 0);
+  ctx.quadraticCurveTo(0, 0, 0, -r);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawFlyingSword(ctx: CanvasRenderingContext2D, flap: number, t: number): void {
+  const bob = Math.sin(flap) * 1.1;
+  ctx.translate(0, bob);
+
+  // [EPIC] Dual cyan sword-qi spiritual trail + protective crescent arcs
+  const aura = ctx.createLinearGradient(-22, 0, 14, 0);
+  aura.addColorStop(0, 'rgba(56, 189, 248, 0)');
+  aura.addColorStop(0.6, 'rgba(56, 189, 248, 0.45)');
+  aura.addColorStop(1, 'rgba(186, 230, 253, 0.85)');
+  ctx.strokeStyle = aura;
+  ctx.lineWidth = 5.2;
+  ctx.beginPath();
+  ctx.moveTo(-22, 0);
+  ctx.lineTo(10, 0);
+  ctx.stroke();
+
+  // Protective twin sword-qi crescent arcs
+  ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
+  ctx.lineWidth = 1.2;
+  for (const sgn of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(-10, sgn * 6.5);
+    ctx.quadraticCurveTo(3, sgn * 3.2, 13.5, sgn * 1.2);
+    ctx.stroke();
+  }
+
+  // Trailing spiritual sword-sparks
+  for (let i = 0; i < 3; i++) {
+    const sx = -10 - i * 4.5;
+    const sy = Math.sin(t * 8 + i * 2.1) * 3.8;
+    drawCritterSparkle(ctx, sx, sy, 2.4 - i * 0.4, i === 0 ? '#fef08a' : '#7dd3fc', 0.9 - i * 0.2);
+  }
+
+  // Luminous spirit blade
+  ctx.save();
+  ctx.shadowColor = '#38bdf8';
+  ctx.shadowBlur = 8;
+  const bladeGrad = ctx.createLinearGradient(-5, -3, 14, 3);
+  bladeGrad.addColorStop(0, '#e0f2fe');
+  bladeGrad.addColorStop(0.5, '#ffffff');
+  bladeGrad.addColorStop(1, '#38bdf8');
+  ctx.fillStyle = bladeGrad;
+  ctx.strokeStyle = '#0284c7';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-5, -2.5);
+  ctx.lineTo(9.5, -2.2);
+  ctx.lineTo(15.5, 0);
+  ctx.lineTo(9.5, 2.2);
+  ctx.lineTo(-5, 2.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Crossguard & hilt
+  ctx.fillStyle = '#fde047';
+  ctx.strokeStyle = '#78350f';
+  ctx.beginPath();
+  ctx.roundRect(-6.8, -5.4, 2.5, 10.8, 1);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(-7.2, 0);
+  ctx.lineTo(-11.8, 0);
+  ctx.stroke();
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(-12.5, 0, 1.6 + Math.sin(t * 6) * 0.3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawMiniGhost(ctx: CanvasRenderingContext2D, flap: number, t: number): void {
+  const floatY = Math.sin(flap) * 1.4;
+  ctx.translate(0, floatY);
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(167, 139, 250, 0.5)';
+  ctx.shadowBlur = 7;
+  ctx.fillStyle = '#f8fafc';
+  ctx.strokeStyle = '#6366f1';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-7.5, 5);
+  ctx.lineTo(-7.5, -2);
+  ctx.arc(0, -2, 7.5, Math.PI, 0, false);
+  ctx.lineTo(7.5, 5);
+  const wave = Math.sin(t * 7) * 1.2;
+  ctx.quadraticCurveTo(5, 8 + wave, 2.5, 5);
+  ctx.quadraticCurveTo(0, 8 - wave, -2.5, 5);
+  ctx.quadraticCurveTo(-5, 8 + wave, -7.5, 5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Cute blushing face
+  ctx.fillStyle = '#1e1b4b';
+  ctx.beginPath();
+  ctx.arc(-2.5, -2.2, 1.3, 0, Math.PI * 2);
+  ctx.arc(2.8, -2.2, 1.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(244, 114, 182, 0.72)';
+  ctx.beginPath();
+  ctx.ellipse(-4.6, 0.3, 1.6, 0.9, 0, 0, Math.PI * 2);
+  ctx.ellipse(4.8, 0.3, 1.6, 0.9, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawMagicGoldfish(ctx: CanvasRenderingContext2D, flap: number, t = 0): void {
+  const tailWag = Math.sin(flap) * 0.38;
+
+  // [EPIC] Auspicious golden water-halo ring
+  ctx.save();
+  ctx.strokeStyle = 'rgba(253, 224, 71, 0.5)';
+  ctx.shadowColor = '#fb923c';
+  ctx.shadowBlur = 7;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 11.5, 7.8, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Flowing veil tail
+  ctx.save();
+  ctx.translate(-5.5, 0);
+  ctx.rotate(tailWag);
+  const tg = ctx.createLinearGradient(0, 0, -13, 0);
+  tg.addColorStop(0, '#fb923c');
+  tg.addColorStop(0.6, '#fde047');
+  tg.addColorStop(1, 'rgba(254, 240, 138, 0.35)');
+  ctx.fillStyle = tg;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.quadraticCurveTo(-9, -8, -13, -3.5);
+  ctx.quadraticCurveTo(-8, 0, -13, 4.5);
+  ctx.quadraticCurveTo(-8, 8, 0, 1);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Plump body with warm auspicious glow
+  ctx.save();
+  ctx.shadowColor = 'rgba(251, 146, 60, 0.6)';
+  ctx.shadowBlur = 6;
+  const bg = ctx.createRadialGradient(2, -1.5, 1, 0, 0, 9);
+  bg.addColorStop(0, '#fef08a');
+  bg.addColorStop(0.55, '#fb923c');
+  bg.addColorStop(1, '#ea580c');
+  ctx.fillStyle = bg;
+  ctx.strokeStyle = '#9a3412';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.ellipse(1, 0, 7.4, 5.3, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Eye & iridescent rainbow bubbles + golden sparkle
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath();
+  ctx.arc(4.8, -1.2, 1.7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.arc(5.1, -1.2, 0.9, 0, Math.PI * 2);
+  ctx.fill();
+
+  for (let b = 0; b < 2; b++) {
+    const bp = (t * 0.9 + b * 0.5) % 1;
+    ctx.strokeStyle = b === 0 ? 'rgba(125, 211, 252, 0.9)' : 'rgba(244, 114, 182, 0.85)';
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.arc(9.8 + bp * 4, -2.5 - bp * 4.5, 1.6 - b * 0.3, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  drawCritterSparkle(ctx, -13.5, Math.sin(t * 5) * 3, 2.3, '#fef08a', 0.85);
+}
+
+function drawMiniUfo(ctx: CanvasRenderingContext2D, flap: number, t: number): void {
+  const hover = Math.sin(flap) * 1.3;
+  ctx.translate(0, hover);
+
+  // [LEGENDARY] Holographic tractor beam with descending abduction wave rings
+  const beam = ctx.createLinearGradient(0, 2, 0, 17);
+  beam.addColorStop(0, 'rgba(34, 211, 238, 0.58)');
+  beam.addColorStop(0.6, 'rgba(192, 132, 252, 0.28)');
+  beam.addColorStop(1, 'rgba(34, 211, 238, 0)');
+  ctx.fillStyle = beam;
+  ctx.beginPath();
+  ctx.moveTo(-4.5, 2);
+  ctx.lineTo(4.5, 2);
+  ctx.lineTo(10, 17);
+  ctx.lineTo(-10, 17);
+  ctx.closePath();
+  ctx.fill();
+
+  for (let r = 0; r < 2; r++) {
+    const rp = (t * 1.4 + r * 0.5) % 1;
+    const ry = 4 + rp * 11;
+    const rx = 4.2 + rp * 4.5;
+    ctx.strokeStyle = `rgba(103, 232, 249, ${((1 - rp) * 0.85).toFixed(2)})`;
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.ellipse(0, ry, rx, 1.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Outer rotating neon plasma ring
+  ctx.save();
+  ctx.strokeStyle = '#f472b6';
+  ctx.shadowColor = '#22d3ee';
+  ctx.shadowBlur = 9;
+  ctx.lineWidth = 1.4;
+  ctx.setLineDash([8, 6]);
+  ctx.lineDashOffset = -t * 28;
+  ctx.beginPath();
+  ctx.ellipse(0, 0.8, 14.2, 4.8, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Glass cockpit dome + cute tiny lime alien pilot inside!
+  ctx.fillStyle = 'rgba(165, 243, 252, 0.48)';
+  ctx.strokeStyle = '#22d3ee';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.arc(0, -1.8, 5.6, Math.PI, 0);
+  ctx.fill();
+  ctx.stroke();
+
+  // Mini alien head & antenna inside dome
+  ctx.fillStyle = '#bef264';
+  ctx.beginPath();
+  ctx.arc(0, -3.2, 2.3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.arc(-0.9, -3.3, 0.55, 0, Math.PI * 2);
+  ctx.arc(0.9, -3.3, 0.55, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Metallic saucer disc
+  const dg = ctx.createLinearGradient(-11.5, 0, 11.5, 0);
+  dg.addColorStop(0, '#475569');
+  dg.addColorStop(0.5, '#f8fafc');
+  dg.addColorStop(1, '#475569');
+  ctx.fillStyle = dg;
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.ellipse(0, 0.8, 11.5, 3.8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // Blinking neon rim lights
+  const lights = ['#c8f538', '#f472b6', '#38bdf8', '#fde047'];
+  for (let i = -1; i <= 1; i++) {
+    const idx = (i + 2 + Math.floor(t * 6)) % lights.length;
+    ctx.fillStyle = lights[idx];
+    ctx.beginPath();
+    ctx.arc(i * 5.2, 1.1, 1.35, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Trailing cosmic star-sparks
+  drawCritterSparkle(ctx, -15, -3 + Math.sin(t * 5) * 2, 2.5, '#fde047', 0.9);
+  drawCritterSparkle(ctx, 14.5, -4 + Math.cos(t * 4.5) * 2, 2.1, '#67e8f9', 0.85);
+}
+
+function drawLaserDot(ctx: CanvasRenderingContext2D, flap: number, t: number): void {
+  const pulse = 0.86 + 0.14 * Math.sin(flap);
+  // Motion shimmer tail
+  const trail = ctx.createLinearGradient(-15, 0, 2, 0);
+  trail.addColorStop(0, 'rgba(244, 63, 94, 0)');
+  trail.addColorStop(1, 'rgba(244, 63, 94, 0.45)');
+  ctx.strokeStyle = trail;
+  ctx.lineWidth = 4.2;
+  ctx.beginPath();
+  ctx.moveTo(-15, 0);
+  ctx.lineTo(0, 0);
+  ctx.stroke();
+
+  // Outer crimson laser halo
+  const halo = ctx.createRadialGradient(0, 0, 1, 0, 0, 14 * pulse);
+  halo.addColorStop(0, 'rgba(255, 45, 85, 0.92)');
+  halo.addColorStop(0.4, 'rgba(244, 63, 94, 0.42)');
+  halo.addColorStop(1, 'rgba(244, 63, 94, 0)');
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(0, 0, 14 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp lens cross flare
+  ctx.strokeStyle = 'rgba(255, 228, 230, 0.85)';
+  ctx.lineWidth = 1.0;
+  const fLen = 6.5 + Math.sin(t * 14) * 1.4;
+  ctx.beginPath();
+  ctx.moveTo(-fLen, 0);
+  ctx.lineTo(fLen, 0);
+  ctx.moveTo(0, -fLen * 0.7);
+  ctx.lineTo(0, fLen * 0.7);
+  ctx.stroke();
+
+  // Hot white-red core
+  ctx.fillStyle = '#ff2d55';
+  ctx.beginPath();
+  ctx.arc(0, 0, 4.2 * pulse, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#fff1f2';
+  ctx.beginPath();
+  ctx.arc(0, 0, 2.0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawPaperPlane(ctx: CanvasRenderingContext2D, flap: number): void {
+  const bank = Math.sin(flap) * 0.08;
+  ctx.rotate(bank);
+
+  // Subtle wind streak
+  ctx.strokeStyle = 'rgba(147, 197, 253, 0.65)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(-16, -2.5);
+  ctx.lineTo(-9, -2.5);
+  ctx.moveTo(-13, 3.2);
+  ctx.lineTo(-7, 3.2);
+  ctx.stroke();
+
+  // Upper wing
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#3b82f6';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.moveTo(12, 0);
+  ctx.lineTo(-9, -7.5);
+  ctx.lineTo(-5.5, -0.4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Lower wing
+  ctx.fillStyle = '#e0f2fe';
+  ctx.beginPath();
+  ctx.moveTo(12, 0);
+  ctx.lineTo(-5.5, -0.4);
+  ctx.lineTo(-7.5, 6.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Fold crease shadow
+  ctx.fillStyle = '#93c5fd';
+  ctx.beginPath();
+  ctx.moveTo(12, 0);
+  ctx.lineTo(-5.5, -0.4);
+  ctx.lineTo(-4.2, 3.0);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawWishStar(ctx: CanvasRenderingContext2D, flap: number, t: number): void {
+  const bob = Math.sin(flap) * 1.3;
+  ctx.translate(0, bob);
+
+  // [LEGENDARY] Flowing sinusoidal gossamer aurora comet veil (Your-Name style multi-hue silk wake)
+  const segs = 12;
+  const tailLen = 28;
+  const upperPts: Array<[number, number]> = [];
+  const lowerPts: Array<[number, number]> = [];
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs; // 0 near star -> 1 tail tip
+    const px = -2 - u * tailLen;
+    const wave = Math.sin(t * 7.5 - u * 4.2) * (1.2 + u * 2.8);
+    const halfThick = (1 - u) * 4.8 + 0.3;
+    upperPts.push([px, wave - halfThick]);
+    lowerPts.push([px, wave + halfThick]);
+  }
+
+  // Outer aurora silk veil (sakura-rose -> violet -> ice-cyan)
+  const veilG = ctx.createLinearGradient(-2, 0, -tailLen, 0);
+  veilG.addColorStop(0, 'rgba(254, 240, 138, 0.78)');
+  veilG.addColorStop(0.42, 'rgba(244, 114, 182, 0.48)');
+  veilG.addColorStop(0.78, 'rgba(56, 189, 248, 0.28)');
+  veilG.addColorStop(1, 'rgba(56, 189, 248, 0)');
+  ctx.fillStyle = veilG;
+  ctx.beginPath();
+  ctx.moveTo(upperPts[0][0], upperPts[0][1]);
+  for (let i = 1; i <= segs; i++) ctx.lineTo(upperPts[i][0], upperPts[i][1]);
+  for (let i = segs; i >= 0; i--) ctx.lineTo(lowerPts[i][0], lowerPts[i][1]);
+  ctx.closePath();
+  ctx.fill();
+
+  // Inner luminous golden-ivory core stream
+  const coreG = ctx.createLinearGradient(0, 0, -tailLen * 0.78, 0);
+  coreG.addColorStop(0, 'rgba(255, 255, 255, 0.92)');
+  coreG.addColorStop(0.45, 'rgba(253, 224, 71, 0.72)');
+  coreG.addColorStop(1, 'rgba(253, 224, 71, 0)');
+  ctx.strokeStyle = coreG;
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const px = -1 - u * tailLen * 0.78;
+    const py = Math.sin(t * 7.5 - u * 4.2) * (0.9 + u * 2.0);
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+
+  // Crisp 4-point diamond starlight flares dancing along the sinusoidal wake
+  for (let i = 0; i < 5; i++) {
+    const u = (i + 0.5) / 5;
+    const sx = -5 - u * 23;
+    const sy = Math.sin(t * 7.5 - u * 4.2) * 2.5 + Math.cos(t * 5 + i * 1.9) * 3.2;
+    const col = i % 3 === 0 ? '#fef08a' : i % 3 === 1 ? '#7dd3fc' : '#f9a8d4';
+    drawCritterSparkle(ctx, sx, sy, 3.1 - u * 1.4, col, 0.96 - u * 0.35);
+  }
+
+  // Dual counter-rotating celestial astrolabe halo rings
+  ctx.save();
+  ctx.rotate(t * 1.5);
+  ctx.strokeStyle = 'rgba(254, 240, 138, 0.68)';
+  ctx.lineWidth = 1.15;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 12.6, 4.2, 0.32, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#fef08a';
+  ctx.beginPath();
+  ctx.arc(12.2, 1.2, 1.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.rotate(-t * 1.2);
+  ctx.strokeStyle = 'rgba(125, 211, 252, 0.52)';
+  ctx.lineWidth = 1.0;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, 11.4, 3.8, -0.45, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Radiant 5-point plump crystal-gold star
+  ctx.save();
+  ctx.rotate(Math.sin(t * 3.2) * 0.16);
+  ctx.shadowColor = 'rgba(251, 191, 36, 0.92)';
+  ctx.shadowBlur = 12;
+  const sg = ctx.createRadialGradient(-1.5, -2, 1, 0, 0, 9.5);
+  sg.addColorStop(0, '#ffffff');
+  sg.addColorStop(0.42, '#fef08a');
+  sg.addColorStop(0.82, '#fbbf24');
+  sg.addColorStop(1, '#d97706');
+  ctx.fillStyle = sg;
+  ctx.strokeStyle = '#b45309';
+  ctx.lineWidth = 1.05;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+    const r = i % 2 === 0 ? 8.8 : 4.3;
+    const x = Math.cos(ang) * r;
+    const y = Math.sin(ang) * r;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+
+  // Expressive cute eyes & rosy cheeks
+  ctx.fillStyle = 'rgba(244, 114, 182, 0.65)';
+  ctx.beginPath();
+  ctx.ellipse(-2.9, 1.0, 1.2, 0.7, 0, 0, Math.PI * 2);
+  ctx.ellipse(3.1, 1.0, 1.2, 0.7, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#451a03';
+  ctx.beginPath();
+  ctx.arc(-1.6, -0.4, 0.95, 0, Math.PI * 2);
+  ctx.arc(1.8, -0.4, 0.95, 0, Math.PI * 2);
   ctx.fill();
 }

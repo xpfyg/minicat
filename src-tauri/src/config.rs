@@ -75,6 +75,18 @@ pub struct AppSettings {
     pub flying_toys: bool,
     #[serde(default = "default_trash_helper")]
     pub trash_helper: bool,
+    #[serde(default = "default_equipped_accessory")]
+    pub equipped_accessory: String,
+    #[serde(default = "default_equipped_neckwear")]
+    pub equipped_neckwear: String,
+    #[serde(default = "default_equipped_desk_prop")]
+    pub equipped_desk_prop: String,
+    #[serde(default = "default_critter_skin")]
+    pub critter_skin: String,
+    #[serde(default = "default_typing_sound")]
+    pub typing_sound: String,
+    #[serde(default = "default_show_coin_popups")]
+    pub show_coin_popups: bool,
 }
 
 pub fn default_desk_theme() -> String {
@@ -89,10 +101,94 @@ fn default_trash_helper() -> bool {
     true
 }
 
+fn default_equipped_accessory() -> String {
+    "none".to_string()
+}
+
+fn default_equipped_neckwear() -> String {
+    "none".to_string()
+}
+
+fn default_equipped_desk_prop() -> String {
+    "none".to_string()
+}
+
+fn default_critter_skin() -> String {
+    "random".to_string()
+}
+
+fn default_typing_sound() -> String {
+    "none".to_string()
+}
+
+fn default_show_coin_popups() -> bool {
+    true
+}
+
+pub fn normalize_equipped_accessory(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t == "none" {
+        return "none".to_string();
+    }
+    match crate::economy::find_shop_item(t) {
+        Some(rule) if rule.kind == "accessory" && crate::economy::is_item_owned(t) => t.to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+pub fn normalize_equipped_neckwear(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t == "none" {
+        return "none".to_string();
+    }
+    match crate::economy::find_shop_item(t) {
+        Some(rule) if rule.kind == "neckwear" && crate::economy::is_item_owned(t) => t.to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+pub fn normalize_equipped_desk_prop(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t == "none" {
+        return "none".to_string();
+    }
+    match crate::economy::find_shop_item(t) {
+        Some(rule) if rule.kind == "prop" && crate::economy::is_item_owned(t) => t.to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+pub fn normalize_critter_skin(raw: &str) -> String {
+    let t = raw.trim();
+    match t {
+        "" | "random" => "random".to_string(),
+        "butterfly" | "bee" | "bird" | "dragonfly" | "ladybug" | "firefly" | "bat" => t.to_string(),
+        _ => match crate::economy::find_shop_item(t) {
+            Some(rule) if rule.kind == "critter" && crate::economy::is_item_owned(t) => t.to_string(),
+            _ => "random".to_string(),
+        },
+    }
+}
+
+pub fn normalize_typing_sound(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() || t == "none" {
+        return "none".to_string();
+    }
+    match crate::economy::find_shop_item(t) {
+        Some(rule) if rule.kind == "sound" && crate::economy::is_item_owned(t) => t.to_string(),
+        _ => "none".to_string(),
+    }
+}
+
 pub fn normalize_desk_theme(raw: &str) -> String {
-    match raw.trim() {
-        "midnight" | "sakura" | "matcha" | "retro" | "cyber" | "ocean" => raw.trim().to_string(),
-        _ => "classic".to_string(),
+    let t = raw.trim();
+    match t {
+        "midnight" | "sakura" | "matcha" | "retro" | "cyber" | "ocean" => t.to_string(),
+        _ => match crate::economy::find_shop_item(t) {
+            Some(rule) if rule.kind == "keyboard" && crate::economy::is_item_owned(t) => t.to_string(),
+            _ => "classic".to_string(),
+        },
     }
 }
 
@@ -116,6 +212,12 @@ impl Default for AppSettings {
             desk_theme: default_desk_theme(),
             flying_toys: default_flying_toys(),
             trash_helper: default_trash_helper(),
+            equipped_accessory: default_equipped_accessory(),
+            equipped_neckwear: default_equipped_neckwear(),
+            equipped_desk_prop: default_equipped_desk_prop(),
+            critter_skin: default_critter_skin(),
+            typing_sound: default_typing_sound(),
+            show_coin_popups: default_show_coin_popups(),
         }
     }
 }

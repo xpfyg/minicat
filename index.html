@@ -17,13 +17,18 @@
 
     <div id="context-menu" class="context-menu hidden">
       <div class="menu-header" id="menu-header">🐈‍⬛ MiniCat 小黑猫</div>
-      <div class="menu-scale-row">
-        <span class="menu-scale-label">角色外观（支持 MCP 定制）</span>
-        <div class="breed-pills" id="breed-pills">
-          <button class="breed-pill active" data-breed="black">🐈‍⬛ 小黑猫</button>
-          <button class="breed-pill" data-breed="ragdoll">🐱 布偶猫</button>
-          <button class="breed-pill" data-breed="dafeiyu">🐳 大肥鱼</button>
+      <div class="menu-wallet-bar">
+        <div class="menu-wallet-info">
+          <span class="menu-wallet-coins" id="menu-wallet-coins">
+            <svg class="inline-ico" viewBox="0 0 24 24" width="14" height="14" fill="none"><path d="M7.5 12 2.5 7.5 4.2 12l-1.7 4.5L7.5 12Z" fill="#d97706" stroke="#78350f" stroke-width="1.2" stroke-linejoin="round"/><path d="M6.8 12c3.6-5.2 10.8-5.2 14.7 0-3.9 5.2-11.1 5.2-14.7 0Z" fill="#fbbf24" stroke="#78350f" stroke-width="1.35" stroke-linejoin="round"/><circle cx="17.2" cy="11.2" r="1.15" fill="#451a03"/></svg>
+            <span id="menu-wallet-coins-num">300</span> 小鱼干
+          </span>
+          <span class="menu-wallet-sub" id="menu-wallet-sub">今日 +0 · 打工挣鱼干中</span>
         </div>
+        <button class="menu-shop-btn" type="button" data-action="open-shop">
+          <svg class="inline-ico" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l1 12H5L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+          皮肤商城
+        </button>
       </div>
       <div class="menu-sep"></div>
       <button class="menu-item" data-action="toggle-privacy" title="检测到输入密码时猫猫自动闭眼、大肥鱼双手捂眼并隐藏全部按键">
@@ -33,6 +38,10 @@
       <button class="menu-item" data-action="toggle-bubbles">
         <span>悬浮按键气泡</span>
         <span class="menu-check" id="chk-bubbles">✓</span>
+      </button>
+      <button class="menu-item" data-action="toggle-coin-popups" title="每挣满 100 条小鱼干时在猫猫头顶飘出提示气泡">
+        <span>鱼干入账提示</span>
+        <span class="menu-check" id="chk-coin-popups">✓</span>
       </button>
       <button class="menu-item" data-action="toggle-lock" title="开启后按住 Alt 键仍可拖动或右键解锁">
         <span>锁定鼠标穿透（Alt 解锁）</span>
@@ -78,10 +87,6 @@
           <button class="kb-pill active" data-kborient="cat">面向猫咪</button>
           <button class="kb-pill" data-kborient="viewer">面向观众</button>
         </div>
-      </div>
-      <div class="menu-scale-row">
-        <span class="menu-scale-label">键鼠套装</span>
-        <div class="theme-pills" id="theme-pills"></div>
       </div>
       <div class="menu-scale-row">
         <div class="scale-header">

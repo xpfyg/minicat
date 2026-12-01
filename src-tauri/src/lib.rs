@@ -3,6 +3,7 @@
 mod cats;
 mod config;
 mod cursor_hide;
+mod economy;
 mod file_drag;
 mod input_hook;
 mod mcp;
@@ -237,6 +238,11 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
     patch.keyboard_layout = normalize_keyboard_layout(&patch.keyboard_layout);
     patch.keyboard_orientation = normalize_keyboard_orientation(&patch.keyboard_orientation);
     patch.desk_theme = config::normalize_desk_theme(&patch.desk_theme);
+    patch.equipped_accessory = config::normalize_equipped_accessory(&patch.equipped_accessory);
+    patch.equipped_neckwear = config::normalize_equipped_neckwear(&patch.equipped_neckwear);
+    patch.equipped_desk_prop = config::normalize_equipped_desk_prop(&patch.equipped_desk_prop);
+    patch.critter_skin = config::normalize_critter_skin(&patch.critter_skin);
+    patch.typing_sound = config::normalize_typing_sound(&patch.typing_sound);
 
     let (prev_autostart, prev_scale, prev_layout) = {
         let s = state.settings.lock().unwrap();
@@ -358,6 +364,80 @@ fn open_release_page(url: String) {
     updater::open_url_in_browser(&url);
 }
 
+fn decode_base64_standard(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b' ' | b'\n' | b'\r' | b'\t' => continue,
+            _ => return Err("无效的图片编码数据".to_string()),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+fn save_poster_image(data_url: String, file_name: String) -> Result<String, String> {
+    let b64 = data_url
+        .split_once(",")
+        .map(|(_, r)| r)
+        .unwrap_or(data_url.as_str());
+    let bytes = decode_base64_standard(b64)?;
+    if bytes.len() < 64 {
+        return Err("生成的海报数据为空".to_string());
+    }
+    let clean_name: String = file_name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' || c == '.' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let final_name = if clean_name.ends_with(".png") {
+        clean_name
+    } else {
+        format!("{}.png", clean_name)
+    };
+
+    let base_dir = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| config::app_data_dir());
+    let dl_dir = base_dir.join("Downloads");
+    let target_dir = if dl_dir.exists() || std::fs::create_dir_all(&dl_dir).is_ok() {
+        dl_dir
+    } else {
+        config::app_data_dir()
+    };
+    let full_path = target_dir.join(&final_name);
+    std::fs::write(&full_path, &bytes).map_err(|e| format!("保存海报失败: {}", e))?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("-R")
+            .arg(&full_path)
+            .spawn();
+    }
+    Ok(full_path.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 fn save_window_pos(app: AppHandle, state: State<'_, AppState>) {
     #[cfg(windows)]
@@ -391,11 +471,83 @@ fn create_desktop_shortcut() -> Result<String, String> {
 }
 
 #[tauri::command]
+fn get_wallet() -> economy::WalletSnapshot {
+    economy::get_wallet_snapshot()
+}
+
+#[tauri::command]
+fn claim_pet_bonus(app: AppHandle) -> Option<economy::WalletSnapshot> {
+    let snap = economy::claim_pet_bonus();
+    if let Some(ref s) = snap {
+        let _ = app.emit("mini-wallet", s.clone());
+    }
+    snap
+}
+
+#[tauri::command]
+fn claim_poster_bonus(app: AppHandle) -> Option<economy::WalletSnapshot> {
+    let snap = economy::claim_poster_bonus();
+    if let Some(ref s) = snap {
+        let _ = app.emit("mini-wallet", s.clone());
+    }
+    snap
+}
+
+#[tauri::command]
+fn record_intimacy_interaction(app: AppHandle, kind: String) -> Option<economy::WalletSnapshot> {
+    let snap = economy::record_interaction(&kind);
+    if let Some(ref s) = snap {
+        let _ = app.emit("mini-wallet", s.clone());
+    }
+    snap
+}
+
+#[tauri::command]
+fn purchase_shop_item(app: AppHandle, item_id: String) -> Result<economy::WalletSnapshot, String> {
+    let (snap, rule) = economy::purchase_item(&item_id)?;
+    let _ = app.emit("mini-wallet", snap.clone());
+    if rule.kind == "skin" {
+        let _ = app.emit("mini-cats", all_cats());
+    }
+    Ok(snap)
+}
+
+pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("shop") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(app, "shop", tauri::WebviewUrl::App("shop.html".into()))
+        .title("MiniCat 皮肤商城")
+        .inner_size(980.0, 680.0)
+        .min_inner_size(800.0, 560.0)
+        .resizable(true)
+        .decorations(true)
+        .transparent(false)
+        .center()
+        .focused(true)
+        .build()
+        .map(|_| ())
+        .map_err(|e| format!("无法打开皮肤商城窗口: {}", e))
+}
+
+#[tauri::command]
+async fn open_shop_window(app: AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_or_focus_shop_window(&app))
+        .await
+        .map_err(|e| format!("打开商城任务异常: {}", e))?
+}
+
+#[tauri::command]
 fn quit_app(app: AppHandle) {
+    economy::flush();
     shutdown_pet_windows();
     app.exit(0);
 }
 
+#[allow(dead_code)]
 pub fn apply_breed_and_save(app: &AppHandle, breed: &str) {
     let clean = sanitize_cat_id(breed);
     let normalized = if cat_exists(&clean) {
@@ -1608,6 +1760,7 @@ pub fn run() {
     }
 
     let mut initial_settings = load_settings();
+    economy::init();
     // Always start unlocked so users who accidentally toggled click-through lock can never be permanently trapped across restarts/upgrades
     if initial_settings.click_through_locked {
         initial_settings.click_through_locked = false;
@@ -1786,12 +1939,20 @@ pub fn run() {
             check_for_update,
             install_update,
             open_release_page,
+            save_poster_image,
+            get_wallet,
+            claim_pet_bonus,
+            claim_poster_bonus,
+            record_intimacy_interaction,
+            purchase_shop_item,
+            open_shop_window,
             quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while running MiniCat")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                economy::flush();
                 cursor_hide::restore_now();
             }
         });

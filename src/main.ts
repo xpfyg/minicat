@@ -7,7 +7,7 @@ import { MiniCatEngine, type KeyboardOrientation } from './catEngine';
 import { catAudio } from './audio';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
-import { DESK_THEMES } from './deskThemes';
+import type { WalletSnapshot } from './shopCatalog';
 
 interface AppSettings {
   x: number | null;
@@ -27,6 +27,12 @@ interface AppSettings {
   deskTheme: string;
   flyingToys: boolean;
   trashHelper: boolean;
+  equippedAccessory: string;
+  equippedNeckwear: string;
+  equippedDeskProp: string;
+  critterSkin: string;
+  typingSound: string;
+  showCoinPopups: boolean;
 }
 
 interface FileDragInfo {
@@ -99,14 +105,23 @@ let settings: AppSettings = {
   deskTheme: 'classic',
   flyingToys: true,
   trashHelper: true,
+  equippedAccessory: 'none',
+  equippedNeckwear: 'none',
+  equippedDeskProp: 'none',
+  critterSkin: 'random',
+  typingSound: 'none',
+  showCoinPopups: true,
 };
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
+let currentWallet: WalletSnapshot | null = null;
+let lastTodayCoinsEarned: number | null = null;
+let lastTodayDate: string | null = null;
+let lastPetInteractionAt = 0;
+let lastCritterInteractionAt = 0;
 
 const canvas = document.getElementById('pet-canvas') as HTMLCanvasElement;
 const menuEl = document.getElementById('context-menu') as HTMLDivElement;
-const breedPillsEl = document.getElementById('breed-pills') as HTMLDivElement;
-const themePillsEl = document.getElementById('theme-pills') as HTMLDivElement | null;
 const scaleSliderEl = document.getElementById('scale-slider') as HTMLInputElement;
 const scaleValueEl = document.getElementById('scale-value') as HTMLButtonElement;
 const updateToastEl = document.getElementById('update-toast') as HTMLDivElement;
@@ -115,40 +130,6 @@ const btnToastInstallEl = document.getElementById('btn-toast-install') as HTMLBu
 const btnToastOpenEl = document.getElementById('btn-toast-open') as HTMLButtonElement;
 const btnToastCloseEl = document.getElementById('btn-toast-close') as HTMLButtonElement;
 const engine = new MiniCatEngine(canvas);
-
-function renderBreedPills(): void {
-  if (!breedPillsEl) return;
-  breedPillsEl.innerHTML = '';
-  for (const cat of catList) {
-    const btn = document.createElement('button');
-    btn.className = 'breed-pill';
-    btn.dataset.breed = cat.id;
-    const emoji = cat.emoji ? `${cat.emoji} ` : '🐱 ';
-    btn.textContent = `${emoji}${cat.name}`;
-    const accent = cat.accentColor || (cat.id === 'ragdoll' ? '#7ac7ff' : '#c8f538');
-    btn.style.setProperty('--pill-accent', accent);
-    btn.classList.toggle('active', cat.id === settings.catBreed);
-    breedPillsEl.appendChild(btn);
-  }
-}
-
-function renderThemePills(): void {
-  if (!themePillsEl) return;
-  themePillsEl.innerHTML = '';
-  for (const theme of DESK_THEMES) {
-    const btn = document.createElement('button');
-    btn.className = 'theme-pill';
-    btn.dataset.desktheme = theme.id;
-    btn.title = `${theme.name} 键盘 + 鼠标`;
-    const sw = document.createElement('span');
-    sw.className = 'theme-swatch';
-    sw.style.background = `linear-gradient(135deg, ${theme.keyTop} 0 50%, ${theme.swatch} 50% 100%)`;
-    btn.appendChild(sw);
-    btn.appendChild(document.createTextNode(theme.name));
-    btn.classList.toggle('active', theme.id === (settings.deskTheme || 'classic'));
-    themePillsEl.appendChild(btn);
-  }
-}
 
 function updateScaleSliderVisual(scaleVal: number): void {
   const pctNum = Math.round(Math.max(20, Math.min(150, scaleVal * 100)));
@@ -169,6 +150,7 @@ function syncMenuUI(): void {
   };
   setCheck('chk-privacy', settings.privacyPasswordGuard !== false);
   setCheck('chk-bubbles', settings.showKeyBubbles);
+  setCheck('chk-coin-popups', settings.showCoinPopups !== false);
   setCheck('chk-lock', settings.clickThroughLocked);
   setCheck('chk-sound', settings.soundEnabled);
   setCheck('chk-top', settings.alwaysOnTop);
@@ -191,8 +173,6 @@ function syncMenuUI(): void {
   });
 
   const activeCat = catList.find((c) => c.id === settings.catBreed) ?? catList[0];
-  renderBreedPills();
-  renderThemePills();
 
   const headerEl = document.getElementById('menu-header');
   if (headerEl && activeCat) {
@@ -205,12 +185,43 @@ function syncMenuUI(): void {
   engine.setCatAppearance(activeCat?.id || 'black', activeCat);
   engine.setKeyboardConfig(kbLayout, kbOrient);
   engine.setDeskTheme(settings.deskTheme || 'classic');
+  engine.setEquippedAccessory(settings.equippedAccessory || 'none');
+  engine.setEquippedNeckwear(settings.equippedNeckwear || 'none');
+  engine.setEquippedDeskProp(settings.equippedDeskProp || 'none');
+  engine.setCritterSkin(settings.critterSkin || 'random');
+  engine.setTypingSound(settings.typingSound || 'none');
   engine.setFlyingToysEnabled(settings.flyingToys !== false);
   if (settings.trashHelper === false) engine.setFileDrag(false);
   if (!sliderDragging) {
     engine.setRenderScale(settings.scale);
   }
   catAudio.setEnabled(settings.soundEnabled);
+  syncWalletUI();
+}
+
+function syncWalletUI(): void {
+  if (!currentWallet) return;
+  const coinsNumEl = document.getElementById('menu-wallet-coins-num');
+  const subEl = document.getElementById('menu-wallet-sub');
+  if (coinsNumEl) {
+    coinsNumEl.textContent = currentWallet.coins.toLocaleString();
+  }
+  const workCap = currentWallet.dailyWorkCoinCap || 2_000;
+  const workCoins =
+    currentWallet.todayWorkCoins ?? Math.floor(currentWallet.todayInputs / 15);
+  const onStrike = workCoins >= workCap || currentWallet.todayInputs >= currentWallet.dailyCap;
+  if (subEl) {
+    if (onStrike) {
+      subEl.textContent = `今日 +${currentWallet.todayCoinsEarned} · 挣满${workCap.toLocaleString()}条已罢工`;
+    } else {
+      const flowTxt =
+        currentWallet.flowMultiplier > 1.05 ? ` · 心流 ${currentWallet.flowMultiplier}x` : '';
+      subEl.textContent = `今日 +${currentWallet.todayCoinsEarned} · 差${currentWallet.inputsToNextCoin}拍+1鱼干${flowTxt}`;
+    }
+  }
+  engine.setIntimacyLevel(currentWallet.intimacyLevel);
+  engine.setTodayCoinsEarned(currentWallet.todayCoinsEarned);
+  engine.setStrikeMode(onStrike);
 }
 
 function closeContextMenu(): void {
@@ -434,12 +445,16 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    const [loadedSettings, loadedCats, loadedVer] = await Promise.all([
+    const [loadedSettings, loadedCats, loadedVer, loadedWallet] = await Promise.all([
       invoke<AppSettings>('get_settings'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<string>('get_app_version'),
+      invoke<WalletSnapshot>('get_wallet'),
     ]);
     settings = loadedSettings;
+    currentWallet = loadedWallet;
+    lastTodayCoinsEarned = loadedWallet.todayCoinsEarned;
+    lastTodayDate = loadedWallet.todayDate;
     lastKnownLockState = settings.clickThroughLocked;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       catList = loadedCats;
@@ -527,11 +542,43 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  await listen<WalletSnapshot>('mini-wallet', (ev) => {
+    const w = ev.payload;
+    const sameDay = lastTodayDate === w.todayDate;
+    const prevEarned = sameDay ? (lastTodayCoinsEarned ?? w.todayCoinsEarned) : 0;
+    lastTodayDate = w.todayDate;
+    lastTodayCoinsEarned = w.todayCoinsEarned;
+
+    currentWallet = w;
+    syncWalletUI();
+
+    if (settings.showCoinPopups !== false) {
+      if (w.justEarned > 0 && w.bonusReason) {
+        engine.spawnCoinPop(w.justEarned, w.bonusReason);
+      } else {
+        const prevHundred = Math.floor(prevEarned / 100);
+        const curHundred = Math.floor(w.todayCoinsEarned / 100);
+        if (curHundred > prevHundred) {
+          const gainedHundreds = (curHundred - prevHundred) * 100;
+          engine.spawnCoinPop(gainedHundreds, `今日已挣 ${curHundred * 100} 小鱼干`);
+        }
+      }
+    }
+    if (w.dailyCapJustReached) {
+      showUpdateToast('今日已挣满 2,000 条小鱼干！触发喵星劳动法，本喵正式罢工拒绝加班！', {
+        autoHideMs: 5600,
+      });
+    }
+  });
+
   await listen<InputEvent>('mini-input', (ev) => {
     const p = ev.payload;
     switch (p.kind) {
       case 'keyDown':
         engine.onKeyDown(p.vk, p.repeat);
+        if (!p.repeat && settings.typingSound && settings.typingSound !== 'none') {
+          catAudio.playTypingSound(settings.typingSound, p.vk, engine.privacyMode);
+        }
         break;
       case 'keyUp':
         engine.onKeyUp(p.vk);
@@ -541,6 +588,9 @@ async function bootstrap(): Promise<void> {
         break;
       case 'mouseDown':
         engine.onMouseDown(p.button);
+        if (settings.typingSound && settings.typingSound !== 'none') {
+          catAudio.playTypingSound(settings.typingSound, 0x20, engine.privacyMode);
+        }
         break;
       case 'mouseUp':
         engine.onMouseUp(p.button);
@@ -550,6 +600,9 @@ async function bootstrap(): Promise<void> {
         break;
       case 'privacyTyping':
         engine.onPrivacyTyping();
+        if (settings.typingSound && settings.typingSound !== 'none') {
+          catAudio.playTypingSound(settings.typingSound, 0x41, true);
+        }
         break;
     }
   });
@@ -576,6 +629,10 @@ async function bootstrap(): Promise<void> {
       cursorHidden = want;
       lastCursorKeepalive = now;
       void invoke('set_cursor_hidden', { hidden: want });
+    }
+    if (want && now - lastCritterInteractionAt > 46000) {
+      lastCritterInteractionAt = now;
+      void invoke<WalletSnapshot | null>('record_intimacy_interaction', { kind: 'critter' }).catch(() => {});
     }
   }, 100);
 
@@ -639,6 +696,12 @@ async function bootstrap(): Promise<void> {
     engine.onWindowCursor(c.relX, c.relY, c.overCat);
     const interactive = !settings.clickThroughLocked || altOverride;
     canvas.classList.toggle('pet-hover', c.overCat && interactive);
+
+    const now = performance.now();
+    if (engine.getPetEnergy() > 0.68 && now - lastPetInteractionAt > 36000) {
+      lastPetInteractionAt = now;
+      void invoke<WalletSnapshot | null>('record_intimacy_interaction', { kind: 'pet' }).catch(() => {});
+    }
   });
 
   // Left-click drag to reposition transparent window
@@ -672,15 +735,9 @@ async function bootstrap(): Promise<void> {
 
   menuEl.addEventListener('click', (e) => {
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '[data-action], [data-scale], [data-breed], [data-kblayout], [data-kborient], [data-desktheme]',
+      '[data-action], [data-scale], [data-kblayout], [data-kborient]',
     );
     if (!target) return;
-
-    const deskThemeAttr = target.dataset.desktheme;
-    if (deskThemeAttr) {
-      void applySettingsPatch({ deskTheme: deskThemeAttr });
-      return;
-    }
 
     const kbLayoutAttr = target.dataset.kblayout;
     if (kbLayoutAttr === '65' || kbLayoutAttr === '108') {
@@ -696,13 +753,6 @@ async function bootstrap(): Promise<void> {
       return;
     }
 
-    const breedAttr = target.dataset.breed;
-    if (breedAttr) {
-      void applySettingsPatch({ catBreed: breedAttr });
-      closeContextMenu();
-      return;
-    }
-
     const scaleAttr = target.dataset.scale;
     if (scaleAttr) {
       void applySettingsPatch({ scale: Number(scaleAttr) });
@@ -711,11 +761,18 @@ async function bootstrap(): Promise<void> {
     }
 
     switch (target.dataset.action) {
+      case 'open-shop':
+        void invoke('open_shop_window');
+        closeContextMenu();
+        break;
       case 'toggle-privacy':
         void applySettingsPatch({ privacyPasswordGuard: !(settings.privacyPasswordGuard !== false) });
         break;
       case 'toggle-bubbles':
         void applySettingsPatch({ showKeyBubbles: !settings.showKeyBubbles });
+        break;
+      case 'toggle-coin-popups':
+        void applySettingsPatch({ showCoinPopups: !(settings.showCoinPopups !== false) });
         break;
       case 'toggle-lock':
         void applySettingsPatch({ clickThroughLocked: !settings.clickThroughLocked });

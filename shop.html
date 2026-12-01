@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MiniCat 皮肤商城</title>
+  </head>
+  <body>
+    <div class="shop-shell">
+      <header class="shop-header">
+        <div class="header-left">
+          <div class="brand-badge" id="brand-icon"></div>
+          <div>
+            <h1 class="shop-title">MiniCat 皮肤商城</h1>
+            <p class="shop-subtitle">敲字攒小鱼干，给工位小猫置办行头</p>
+          </div>
+        </div>
+
+        <div class="header-right">
+          <button class="poster-pill" id="btn-open-poster" type="button" title="盖章生成今日下班打卡单"></button>
+          <button class="donate-pill" id="btn-donate" type="button" title="请作者喝杯咖啡"></button>
+        </div>
+      </header>
+
+      <main class="shop-body">
+        <aside class="shop-sidebar">
+          <div class="preview-card">
+            <div class="preview-top">
+              <span class="preview-badge" id="preview-status-badge">当前穿戴</span>
+              <span class="preview-combo" id="preview-combo-label">经典小黑猫</span>
+            </div>
+            <div class="preview-stage">
+              <canvas id="shop-preview-canvas"></canvas>
+            </div>
+            <div class="preview-actions">
+              <button class="btn-secondary" id="btn-test-type" type="button"></button>
+              <button class="btn-ghost" id="btn-reset-preview" type="button"></button>
+            </div>
+          </div>
+
+          <div class="stats-card">
+            <div class="stats-row">
+              <span class="stats-label-group">
+                <span class="stats-label">下一条小鱼干</span>
+                <span class="flow-pill" id="flow-pill" title="连续敲字会进入心流状态，鱼干掉落最高 1.5 倍"></span>
+              </span>
+              <span class="stats-val" id="next-coin-text">差 15 拍 +1</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill lime" id="next-coin-bar" style="width: 0%"></div>
+            </div>
+
+            <div class="stats-row mt-12">
+              <span class="stats-label">今日鱼干额度</span>
+              <span class="stats-val" id="daily-cap-text">0 / 2,000 条</span>
+            </div>
+            <div class="progress-track">
+              <div class="progress-fill gold" id="daily-cap-bar" style="width: 0%"></div>
+            </div>
+
+            <div class="stats-grid">
+              <div class="mini-stat" title="含打字鱼干与每日奖励">
+                <span class="mini-stat-label">今日入账</span>
+                <strong class="mini-stat-num gold-text" id="stat-today-coins">+0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">累计敲键</span>
+                <strong class="mini-stat-num" id="stat-lifetime-keys">0</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="mini-stat-label">累计点击</span>
+                <strong class="mini-stat-num" id="stat-lifetime-clicks">0</strong>
+              </div>
+            </div>
+
+            <div class="daily-task-box" id="daily-pet-box">
+              <span class="inline-flex-row" id="daily-pet-label"></span>
+              <span class="task-badge" id="daily-pet-badge">可领 +50</span>
+            </div>
+
+            <div class="daily-task-box clickable-task" id="daily-poster-box" role="button" tabindex="0" title="每日首次下班打卡送 200 小鱼干">
+              <span class="inline-flex-row" id="daily-poster-label"></span>
+              <span class="task-badge" id="daily-poster-badge">可领 +200</span>
+            </div>
+          </div>
+        </aside>
+
+        <section class="shop-catalog-pane">
+          <div class="catalog-toolbar">
+            <div class="filter-tabs" id="filter-tabs"></div>
+            <div class="wallet-pill catalog-wallet-pill" title="当前可用小鱼干余额">
+              <span class="wallet-icon" id="wallet-coin-icon"></span>
+              <span class="wallet-amount" id="wallet-coins">300</span>
+              <span class="wallet-unit">小鱼干</span>
+            </div>
+          </div>
+
+          <div class="catalog-grid" id="catalog-grid"></div>
+        </section>
+      </main>
+    </div>
+
+    <div class="poster-modal hidden" id="poster-modal" role="dialog" aria-modal="true" aria-label="下班打卡">
+      <div class="poster-dialog">
+        <div class="poster-preview-pane">
+          <canvas id="poster-canvas" title="点击画面盖章或重拍一张"></canvas>
+          <span class="poster-canvas-hint" id="poster-canvas-hint">点击海报可重拍一张</span>
+        </div>
+        <div class="poster-controls-pane">
+          <div class="poster-head">
+            <div>
+              <div class="poster-title-row">
+                <h2 class="poster-title">下班打卡</h2>
+                <span class="poster-bonus-pill" id="poster-bonus-pill">今日首次 +200 小鱼干</span>
+              </div>
+              <p class="poster-sub">挑个顺眼的章，咔嚓一下打卡收工</p>
+            </div>
+            <button class="poster-close-btn" id="btn-close-poster" type="button" aria-label="关闭">×</button>
+          </div>
+
+          <div class="poster-stamp-ceremony-bar">
+            <button class="btn-restamp-hero" id="btn-restamp-random" type="button"></button>
+            <button class="btn-snap-now hidden" id="btn-snap-now" type="button">咔嚓盖章！</button>
+          </div>
+
+          <div class="poster-control-group">
+            <span class="poster-label">换枚印章</span>
+            <div class="poster-stamp-grid" id="poster-stamp-list"></div>
+          </div>
+
+          <div class="poster-control-group">
+            <span class="poster-label">卡纸颜色</span>
+            <div class="poster-option-grid" id="poster-theme-list"></div>
+          </div>
+
+          <div class="poster-xhs-qr-card">
+            <div class="poster-qr-box">
+              <canvas id="poster-qr-canvas" width="110" height="110"></canvas>
+            </div>
+            <div class="poster-qr-copy">
+              <div class="poster-qr-badge-row">
+                <span class="poster-xhs-tag">小红书</span>
+                <strong class="poster-qr-title">手机扫码发笔记</strong>
+              </div>
+              <p class="poster-qr-desc">用手机相机扫一扫，打开就能带高清原图发小红书。</p>
+              <button class="poster-link-copy-btn" id="btn-copy-share-link" type="button">复制分享链接</button>
+            </div>
+          </div>
+
+          <div class="poster-caption-box">
+            <div class="poster-caption-top">
+              <span class="poster-label">配文参考</span>
+              <div class="poster-copy-btn-group">
+                <button class="poster-copy-text-btn" id="btn-copy-xhs-title" type="button">复制标题</button>
+                <button class="poster-copy-text-btn" id="btn-copy-xhs-body" type="button">复制正文</button>
+                <button class="poster-copy-text-btn primary" id="btn-copy-caption" type="button">复制全文</button>
+              </div>
+            </div>
+            <p class="poster-caption-preview" id="poster-caption-preview"></p>
+          </div>
+
+          <div class="poster-action-btns">
+            <button class="btn-poster-xhs-web" id="btn-pc-xhs-web" type="button">存图去小红书网页版</button>
+            <button class="btn-poster-copy" id="btn-copy-poster-img" type="button"></button>
+            <button class="btn-poster-save" id="btn-save-poster-img" type="button"></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="shop-toast hidden" id="shop-toast" role="status" aria-live="polite"></div>
+
+    <script type="module" src="/src/shop.ts"></script>
+  </body>
+</html>

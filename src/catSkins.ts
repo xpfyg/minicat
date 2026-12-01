@@ -61,6 +61,8 @@ export interface CatSkinConfig {
   accentSideColor?: string;
 
   spots?: CatSpot[];
+  fx?: 'starry' | 'aurora';
+  shopItemId?: string;
 }
 
 export interface ResolvedSkin {
@@ -104,6 +106,7 @@ export interface ResolvedSkin {
   accentColor: string;
   accentSideColor: string;
   spots: CatSpot[];
+  fx: 'starry' | 'aurora' | null;
 }
 
 function parseHexLuminance(hex: string): number {
@@ -183,6 +186,7 @@ export function resolveCustomSkin(raw: CatSkinConfig): ResolvedSkin {
     accentColor: raw.accentColor || '#d2f244',
     accentSideColor: raw.accentSideColor || '#8cb014',
     spots: Array.isArray(raw.spots) ? raw.spots : [],
+    fx: raw.fx === 'starry' || raw.fx === 'aurora' ? raw.fx : null,
   };
 }
 

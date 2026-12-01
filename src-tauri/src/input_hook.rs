@@ -391,6 +391,7 @@ pub fn start_global_hooks(app: AppHandle) {
                     if let Some(repeat) = dedup.on_key_down(vk, source, Instant::now()) {
                         if !repeat {
                             KEY_EVENTS_RECEIVED.fetch_add(1, Ordering::Relaxed);
+                            crate::economy::on_valid_input(&app, true);
                         }
                         let _ = app.emit("mini-input", InputEvent::KeyDown { vk, scan, repeat });
                     }
@@ -409,6 +410,7 @@ pub fn start_global_hooks(app: AppHandle) {
                 }
                 RawHookMsg::MouseDown(btn) => {
                     LAST_INPUT_MS.store(now_mono_ms(), Ordering::Relaxed);
+                    crate::economy::on_valid_input(&app, false);
                     let _ = app.emit(
                         "mini-input",
                         InputEvent::MouseDown {

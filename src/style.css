@@ -83,6 +83,69 @@ html.win7-ulw-mode .update-toast {
   margin-bottom: 4px;
 }
 
+.menu-wallet-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 4px 6px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.14), rgba(200, 245, 56, 0.10));
+  border: 1px solid rgba(251, 191, 36, 0.28);
+}
+
+.menu-wallet-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.menu-wallet-coins {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fde047;
+  line-height: 1.2;
+}
+
+.inline-ico {
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+
+.menu-wallet-sub {
+  font-size: 10px;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu-shop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 7px;
+  background: #c8f538;
+  color: #111214;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 8px;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.menu-shop-btn:hover {
+  filter: brightness(1.06);
+  transform: translateY(-0.5px);
+}
+
 .menu-item {
   width: 100%;
   display: flex;

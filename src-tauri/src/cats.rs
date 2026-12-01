@@ -122,6 +122,12 @@ pub struct CatSkinConfig {
     // Unique pet birthmarks / patches
     #[serde(default)]
     pub spots: Vec<CatSpot>,
+
+    // Optional animated shader effect ("aurora" | "starry") & shop linkage
+    #[serde(default)]
+    pub fx: Option<String>,
+    #[serde(default)]
+    pub shop_item_id: Option<String>,
 }
 
 fn default_eye_top() -> String {
@@ -197,6 +203,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#d2f244".to_string()),
             accent_side_color: Some("#8cb014".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
         CatSkinConfig {
             id: "ragdoll".to_string(),
@@ -240,6 +248,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#7ac7ff".to_string()),
             accent_side_color: Some("#4690d8".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
         CatSkinConfig {
             id: "orange-tabby".to_string(),
@@ -283,6 +293,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#ffb347".to_string()),
             accent_side_color: Some("#cc7a16".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
         CatSkinConfig {
             id: "calico".to_string(),
@@ -326,6 +338,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#ffa6c1".to_string()),
             accent_side_color: Some("#cc6c8b".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
         CatSkinConfig {
             id: "tuxedo".to_string(),
@@ -369,6 +383,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#7ee8a6".to_string()),
             accent_side_color: Some("#3aa666".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
         CatSkinConfig {
             id: "siamese".to_string(),
@@ -412,6 +428,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#72c4ff".to_string()),
             accent_side_color: Some("#3a84c8".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
         CatSkinConfig {
             id: "dafeiyu".to_string(),
@@ -455,6 +473,8 @@ pub fn builtin_cats() -> Vec<CatSkinConfig> {
             accent_color: Some("#5cc8ff".to_string()),
             accent_side_color: Some("#2563eb".to_string()),
             spots: vec![],
+            fx: None,
+            shop_item_id: None,
         },
     ]
 }
@@ -486,6 +506,9 @@ pub fn all_cats() -> Vec<CatSkinConfig> {
     let mut list = builtin_cats();
     let custom = load_custom_cats();
     for c in custom {
+        if c.id == "skin-aurora" || c.id == "skin-starry" {
+            continue;
+        }
         if let Some(existing) = list.iter_mut().find(|x| x.id == c.id) {
             // Allow user to customize even built-in look while preserving id
             let was_builtin = existing.builtin;
