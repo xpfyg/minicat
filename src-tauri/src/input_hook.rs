@@ -91,6 +91,17 @@ pub fn ms_since_last_input() -> u64 {
 pub fn set_password_privacy_active(active: bool) {
     PASSWORD_PRIVACY_ACTIVE.store(active, Ordering::SeqCst);
 }
+
+pub fn is_password_privacy_active() -> bool {
+    PASSWORD_PRIVACY_ACTIVE.load(Ordering::SeqCst)
+}
+
+pub fn is_hooks_paused() -> bool {
+    HOOKS_PAUSED.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+pub(crate) static TEST_HOOK_STATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(windows)]
 static WIN_HOOK_TID: AtomicU32 = AtomicU32::new(0);
 #[cfg(windows)]
@@ -504,6 +515,12 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: usize, lparam: i
 
     if code >= 0 {
         let kb = &*(lparam as *const KBDLLHOOKSTRUCT);
+        // Ignore events injected by MiniCat's wireless LAN input pad so they don't trigger anti-cheat or double-count
+        if (kb.flags & 0x10) != 0
+            && kb.dwExtraInfo == crate::lan_sync::input_inject::MINICAT_INJECT_EXTRA_INFO
+        {
+            return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+        }
         let msg = wparam as u32;
         // Distinguish Numpad Enter (VK_RETURN with LLKHF_EXTENDED=0x01) from main Enter for 108-key layouts
         let mapped_vk = if kb.vkCode == 0x0d && (kb.flags & 0x01) != 0 {
@@ -1141,6 +1158,13 @@ pub mod macos_hook {
             if !tap.is_null() {
                 unsafe { CGEventTapEnable(tap, true) };
             }
+            return event;
+        }
+
+        // Ignore events injected by MiniCat's wireless LAN input pad
+        if unsafe { CGEventGetIntegerValueField(event, 42) }
+            == crate::lan_sync::input_inject::MINICAT_INJECT_TAG
+        {
             return event;
         }
 

@@ -8,32 +8,15 @@ import { catAudio } from './audio';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import type { KeyboardLayoutId } from './keyboardLayout';
 import type { WalletSnapshot } from './shopCatalog';
-
-interface AppSettings {
-  x: number | null;
-  y: number | null;
-  scale: number;
-  alwaysOnTop: boolean;
-  clickThroughLocked: boolean;
-  showKeyBubbles: boolean;
-  soundEnabled: boolean;
-  autostart: boolean;
-  catBreed: string;
-  mcpEnabled: boolean;
-  mcpPort: number;
-  keyboardLayout: KeyboardLayoutId;
-  keyboardOrientation: KeyboardOrientation;
-  privacyPasswordGuard: boolean;
-  deskTheme: string;
-  flyingToys: boolean;
-  trashHelper: boolean;
-  equippedAccessory: string;
-  equippedNeckwear: string;
-  equippedDeskProp: string;
-  critterSkin: string;
-  typingSound: string;
-  showCoinPopups: boolean;
-}
+import {
+  formatLanStatusHint,
+  resolveDropTarget,
+  shouldActivateFileDrag,
+  shouldReportMoodTransition,
+  type AppSettings,
+  type CatMood,
+  type LanSyncStatus,
+} from './lanLinkage';
 
 interface FileDragInfo {
   active: boolean;
@@ -82,10 +65,32 @@ let latestUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let dismissedVersion: string | null = null;
 let toastAutoHideTimer: number | null = null;
+let toastInstallHandler: (() => void) | null = null;
+let toastOpenHandler: (() => void) | null = null;
 let sliderDragging = false;
 let altOverride = false;
 let lastKnownLockState: boolean | null = null;
 let syncWin7OverlayFn: ((focusMenu?: boolean) => void) | null = null;
+let lastReportedMood: CatMood = 'neutral';
+let moodReportTimer: number | null = null;
+
+let lanStatus: LanSyncStatus = {
+  enabled: false,
+  running: false,
+  port: 0,
+  deviceId: '',
+  deviceName: 'MiniCat Desktop',
+  fp: '',
+  hosts: [],
+  pairedDevices: [],
+  connectedDeviceIds: [],
+  connectedPeerCount: 0,
+  lastError: null,
+};
+
+function isLanConnected(): boolean {
+  return Boolean(settings.lanSyncEnabled && lanStatus.connectedPeerCount > 0);
+}
 
 let settings: AppSettings = {
   x: null,
@@ -111,6 +116,9 @@ let settings: AppSettings = {
   critterSkin: 'random',
   typingSound: 'none',
   showCoinPopups: true,
+  lanSyncEnabled: false,
+  lanSyncPort: 0,
+  deviceName: 'MiniCat Desktop',
 };
 
 let catList: CatSkinConfig[] = [...DEFAULT_BUILTIN_CATS];
@@ -158,6 +166,17 @@ function syncMenuUI(): void {
   setCheck('chk-mcp', settings.mcpEnabled);
   setCheck('chk-flying', settings.flyingToys !== false);
   setCheck('chk-trash', settings.trashHelper !== false);
+  setCheck('chk-lan-sync', Boolean(settings.lanSyncEnabled));
+
+  const lanHintEl = document.getElementById('lan-sync-hint');
+  if (lanHintEl) {
+    lanHintEl.textContent = formatLanStatusHint({
+      enabled: Boolean(settings.lanSyncEnabled),
+      running: lanStatus.running,
+      connectedPeerCount: lanStatus.connectedPeerCount,
+    });
+    lanHintEl.classList.toggle('copied', isLanConnected());
+  }
 
   if (!sliderDragging) {
     updateScaleSliderVisual(settings.scale);
@@ -191,7 +210,10 @@ function syncMenuUI(): void {
   engine.setCritterSkin(settings.critterSkin || 'random');
   engine.setTypingSound(settings.typingSound || 'none');
   engine.setFlyingToysEnabled(settings.flyingToys !== false);
-  if (settings.trashHelper === false) engine.setFileDrag(false);
+  engine.setPhoneDropEligible(isLanConnected());
+  if (!shouldActivateFileDrag(settings.trashHelper !== false, isLanConnected())) {
+    engine.setFileDrag(false);
+  }
   if (!sliderDragging) {
     engine.setRenderScale(settings.scale);
   }
@@ -321,15 +343,26 @@ function hideUpdateToast(): void {
 
 function showUpdateToast(
   text: string,
-  options: { showInstall?: boolean; showOpen?: boolean; autoHideMs?: number; busy?: boolean } = {},
+  options: {
+    showInstall?: boolean;
+    showOpen?: boolean;
+    openLabel?: string;
+    onInstall?: (() => void) | null;
+    onOpen?: (() => void) | null;
+    autoHideMs?: number;
+    busy?: boolean;
+  } = {},
 ): void {
   if (toastAutoHideTimer !== null) {
     window.clearTimeout(toastAutoHideTimer);
     toastAutoHideTimer = null;
   }
+  toastInstallHandler = options.onInstall ?? null;
+  toastOpenHandler = options.onOpen ?? null;
   updateToastTextEl.textContent = text;
   btnToastInstallEl.classList.toggle('hidden', !options.showInstall);
   btnToastInstallEl.disabled = Boolean(options.busy);
+  btnToastOpenEl.textContent = options.openLabel ?? '发布页';
   btnToastOpenEl.classList.toggle('hidden', !options.showOpen);
   updateToastEl.classList.remove('hidden');
   void invoke('set_update_banner_open', { open: true });
@@ -340,6 +373,34 @@ function showUpdateToast(
       hideUpdateToast();
     }, options.autoHideMs);
   }
+}
+
+function showNotificationToast(
+  text: string,
+  options: { autoHideMs?: number; actionLabel?: string; onAction?: () => void } = {},
+): void {
+  showUpdateToast(text, {
+    showInstall: false,
+    showOpen: Boolean(options.actionLabel && options.onAction),
+    openLabel: options.actionLabel,
+    onInstall: null,
+    onOpen: options.onAction ?? null,
+    autoHideMs: options.autoHideMs,
+  });
+}
+
+function scheduleReportMood(mood: CatMood): void {
+  if (moodReportTimer !== null) {
+    window.clearTimeout(moodReportTimer);
+  }
+  moodReportTimer = window.setTimeout(() => {
+    moodReportTimer = null;
+    if (!shouldReportMoodTransition(lastReportedMood, mood)) return;
+    lastReportedMood = mood;
+    if (isLanConnected()) {
+      void invoke('report_cat_mood', { mood }).catch(() => {});
+    }
+  }, 500);
 }
 
 function handleUpdateProgressEvent(ev: UpdateProgressEvent, fromManual = false): void {
@@ -361,12 +422,16 @@ function handleUpdateProgressEvent(ev: UpdateProgressEvent, fromManual = false):
         const isMsix = latestUpdateInfo.installKind === 'windows-msix';
         setUpdateHint(`⬆ v${ver}`, 'ready');
         if (fromManual || dismissedVersion !== ver) {
-          btnToastOpenEl.textContent = isMsix ? '微软商店' : '发布页';
+          const releaseUrl =
+            latestUpdateInfo?.releaseUrl || 'https://github.com/xpfyg/minicat/releases/latest';
           showUpdateToast(
             isMsix ? `✨ 远端最新 v${ver}（商店版请点右侧进微软商店更新）` : `✨ 发现新版本 v${ver}`,
             {
               showInstall: !isMsix && Boolean(latestUpdateInfo.downloadUrl),
               showOpen: isMsix || !latestUpdateInfo.downloadUrl,
+              openLabel: isMsix ? '微软商店' : '发布页',
+              onInstall: () => void triggerInstallUpdate(),
+              onOpen: () => void invoke('open_release_page', { url: releaseUrl }),
             },
           );
         }
@@ -392,10 +457,16 @@ function handleUpdateProgressEvent(ev: UpdateProgressEvent, fromManual = false):
     case 'error':
       updateBusy = false;
       setUpdateHint('检查失败', 'error');
-      showUpdateToast(`⚠ ${ev.message}`, {
-        showOpen: true,
-        autoHideMs: 5200,
-      });
+      {
+        const releaseUrl =
+          latestUpdateInfo?.releaseUrl || 'https://github.com/xpfyg/minicat/releases/latest';
+        showUpdateToast(`⚠ ${ev.message}`, {
+          showOpen: true,
+          openLabel: '发布页',
+          onOpen: () => void invoke('open_release_page', { url: releaseUrl }),
+          autoHideMs: 5200,
+        });
+      }
       break;
   }
 }
@@ -412,7 +483,14 @@ async function triggerInstallUpdate(): Promise<void> {
     updateBusy = false;
     const msg = typeof err === 'string' ? err : String(err);
     setUpdateHint('更新失败', 'error');
-    showUpdateToast(`⚠ ${msg}`, { showOpen: true, autoHideMs: 6500 });
+    const releaseUrl =
+      latestUpdateInfo?.releaseUrl || 'https://github.com/xpfyg/minicat/releases/latest';
+    showUpdateToast(`⚠ ${msg}`, {
+      showOpen: true,
+      openLabel: '发布页',
+      onOpen: () => void invoke('open_release_page', { url: releaseUrl }),
+      autoHideMs: 6500,
+    });
   }
 }
 
@@ -447,6 +525,9 @@ async function triggerManualUpdateCheck(): Promise<void> {
 
 async function bootstrap(): Promise<void> {
   engine.start();
+  engine.onMoodChange = (mood) => {
+    scheduleReportMood(mood);
+  };
 
   // Hide Windows-only desktop shortcut button on macOS
   if (/Mac/i.test(navigator.platform) || /Macintosh/i.test(navigator.userAgent)) {
@@ -455,14 +536,17 @@ async function bootstrap(): Promise<void> {
   }
 
   try {
-    const [loadedSettings, loadedCats, loadedVer, loadedWallet] = await Promise.all([
-      invoke<AppSettings>('get_settings'),
-      invoke<CatSkinConfig[]>('get_cats'),
-      invoke<string>('get_app_version'),
-      invoke<WalletSnapshot>('get_wallet'),
-    ]);
+    const [loadedSettings, loadedCats, loadedVer, loadedWallet, loadedLanStatus] =
+      await Promise.all([
+        invoke<AppSettings>('get_settings'),
+        invoke<CatSkinConfig[]>('get_cats'),
+        invoke<string>('get_app_version'),
+        invoke<WalletSnapshot>('get_wallet'),
+        invoke<LanSyncStatus>('get_lan_sync_status').catch(() => lanStatus),
+      ]);
     settings = loadedSettings;
     currentWallet = loadedWallet;
+    lanStatus = loadedLanStatus;
     lastTodayCoinsEarned = loadedWallet.todayCoinsEarned;
     lastTodayDate = loadedWallet.todayDate;
     lastKnownLockState = settings.clickThroughLocked;
@@ -488,13 +572,12 @@ async function bootstrap(): Promise<void> {
 
   btnToastInstallEl.addEventListener('click', (e) => {
     e.stopPropagation();
-    void triggerInstallUpdate();
+    toastInstallHandler?.();
   });
 
   btnToastOpenEl.addEventListener('click', (e) => {
     e.stopPropagation();
-    const url = latestUpdateInfo?.releaseUrl || 'https://github.com/xpfyg/minicat/releases/latest';
-    void invoke('open_release_page', { url });
+    toastOpenHandler?.();
   });
 
   btnToastCloseEl.addEventListener('click', (e) => {
@@ -629,6 +712,43 @@ async function bootstrap(): Promise<void> {
     engine.setMusicPlaying(Boolean(ev.payload));
   });
 
+  await listen<LanSyncStatus>('mini-lan-status', (ev) => {
+    lanStatus = ev.payload;
+    engine.setPhoneDropEligible(isLanConnected());
+    syncMenuUI();
+  });
+
+  await listen<{ action: 'commit' | 'backspace' | 'enter'; count: number }>(
+    'mini-remote-typing',
+    (ev) => {
+      engine.onRemoteTyping(ev.payload.action);
+    },
+  );
+
+  await listen<{ transferId: string; fileName: string; savedPath: string; sizeBytes: number }>(
+    'mini-file-received',
+    (ev) => {
+      const { fileName, savedPath } = ev.payload;
+      engine.onFileReceivedFromPhone(fileName);
+      showNotificationToast(`📥 收到手机文件: ${fileName}`, {
+        actionLabel: '查看文件',
+        onAction: () => {
+          void invoke('reveal_received_file', { path: savedPath }).catch(() => {});
+          hideUpdateToast();
+        },
+        autoHideMs: 6500,
+      });
+    },
+  );
+
+  await listen<{ kind: 'text' | 'image_png'; updatedAt: number; byteLen: number }>(
+    'mini-clipboard-received',
+    () => {
+      engine.onClipboardSynced();
+      showNotificationToast('📋 已从手机同步剪贴板', { autoHideMs: 2400 });
+    },
+  );
+
   // While the cursor is "transformed" into a flying critter, hide the real system pointer.
   // Rust restores it automatically if these keepalives stop (watchdog) or the app exits.
   let cursorHidden = false;
@@ -659,9 +779,14 @@ async function bootstrap(): Promise<void> {
   await listen<FileDragInfo>('mini-file-drag', (ev) => {
     const p = ev.payload;
     watcherDragActive = Boolean(p.active);
-    if (settings.trashHelper === false) return;
+    const trashOn = settings.trashHelper !== false;
+    const phoneOn = isLanConnected();
+    if (!shouldActivateFileDrag(trashOn, phoneOn)) return;
     if (p.active) {
-      engine.setFileDrag(true, p.count, p.side === 'right' ? 'right' : 'left');
+      engine.setFileDrag(true, p.count, p.side === 'right' ? 'right' : 'left', {
+        showTrash: trashOn,
+        allowPhoneDrop: phoneOn,
+      });
     } else if (!webviewDragInside) {
       engine.setFileDrag(false);
     }
@@ -669,13 +794,27 @@ async function bootstrap(): Promise<void> {
 
   try {
     await getCurrentWebview().onDragDropEvent(async (event) => {
-      if (settings.trashHelper === false) return;
+      const trashOn = settings.trashHelper !== false;
+      const phoneOn = isLanConnected();
+      if (!shouldActivateFileDrag(trashOn, phoneOn)) return;
       const payload = event.payload;
       if (payload.type === 'enter') {
         webviewDragInside = true;
         void invoke('set_file_drop_active', { active: true });
-        engine.setFileDrag(true, payload.paths.length, watcherDragActive ? undefined : fallbackTrashSide());
+        engine.setFileDrag(
+          true,
+          payload.paths.length,
+          watcherDragActive ? undefined : fallbackTrashSide(),
+          { showTrash: trashOn, allowPhoneDrop: phoneOn },
+        );
         engine.setFileDragCount(payload.paths.length);
+        const dpr = Math.max(window.devicePixelRatio || 1, 1);
+        const pt = engine.clientToLogical(payload.position.x / dpr, payload.position.y / dpr);
+        engine.updateDragHover(pt.x, pt.y);
+      } else if (payload.type === 'over') {
+        const dpr = Math.max(window.devicePixelRatio || 1, 1);
+        const pt = engine.clientToLogical(payload.position.x / dpr, payload.position.y / dpr);
+        engine.updateDragHover(pt.x, pt.y);
       } else if (payload.type === 'leave') {
         webviewDragInside = false;
         void invoke('set_file_drop_active', { active: false });
@@ -685,8 +824,16 @@ async function bootstrap(): Promise<void> {
         void invoke('set_file_drop_active', { active: false });
         const dpr = Math.max(window.devicePixelRatio || 1, 1);
         const pt = engine.clientToLogical(payload.position.x / dpr, payload.position.y / dpr);
-        const overCan = engine.isPointOverTrash(pt.x, pt.y) || engine.isCursorOverTrash();
-        if (overCan && payload.paths.length > 0) {
+        const overTrash = engine.isPointOverTrash(pt.x, pt.y) || engine.isCursorOverTrash();
+        const overCat = engine.isPointOverCat(pt.x, pt.y) || engine.isCatDropHovered();
+        const target = resolveDropTarget({
+          overCat,
+          overTrash,
+          trashHelperEnabled: trashOn,
+          lanConnected: phoneOn,
+          fileCount: payload.paths.length,
+        });
+        if (target === 'trash') {
           try {
             const moved = await invoke<number>('trash_files', { paths: payload.paths });
             if (moved > 0) {
@@ -694,7 +841,22 @@ async function bootstrap(): Promise<void> {
             }
           } catch (err) {
             console.error('Failed to move files to recycle bin:', err);
-            showUpdateToast(`⚠ ${typeof err === 'string' ? err : '无法移到回收站'}`, { autoHideMs: 3200 });
+            showNotificationToast(`⚠ ${typeof err === 'string' ? err : '无法移到回收站'}`, {
+              autoHideMs: 3200,
+            });
+          }
+        } else if (target === 'phone') {
+          try {
+            await invoke<string[]>('send_files_to_phone', { paths: payload.paths });
+            engine.onFilesSentToPhone(payload.paths.length);
+            showNotificationToast(`📱 已发送 ${payload.paths.length} 个文件到手机`, {
+              autoHideMs: 3200,
+            });
+          } catch (err) {
+            console.error('Failed to send files to phone:', err);
+            showNotificationToast(`⚠ ${typeof err === 'string' ? err : '发送文件到手机失败'}`, {
+              autoHideMs: 3600,
+            });
           }
         }
         engine.setFileDrag(false);
@@ -814,6 +976,29 @@ async function bootstrap(): Promise<void> {
         break;
       case 'copy-mcp':
         void copyMcpConfig();
+        break;
+      case 'toggle-lan-sync':
+        void invoke<LanSyncStatus>('set_lan_sync_enabled', {
+          enabled: !settings.lanSyncEnabled,
+        })
+          .then((st) => {
+            lanStatus = st;
+            settings.lanSyncEnabled = st.enabled;
+            syncMenuUI();
+          })
+          .catch((err) => {
+            showNotificationToast(`⚠ ${typeof err === 'string' ? err : String(err)}`, {
+              autoHideMs: 3600,
+            });
+          });
+        break;
+      case 'open-lan-pairing':
+        void invoke('open_shop_window', { tab: 'linkage' }).catch((err) => {
+          showNotificationToast(`⚠ ${typeof err === 'string' ? err : String(err)}`, {
+            autoHideMs: 3600,
+          });
+        });
+        closeContextMenu();
         break;
       case 'desktop-shortcut':
         void createDesktopShortcut();

@@ -1,11 +1,23 @@
 import './shop.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { MiniCatEngine, type KeyboardOrientation } from './catEngine';
 import { catAudio } from './audio';
 import { DEFAULT_BUILTIN_CATS, type CatSkinConfig } from './catSkins';
 import { DESK_THEMES } from './deskThemes';
 import type { KeyboardLayoutId } from './keyboardLayout';
+import {
+  LAN_PRIVACY_COPY,
+  MAX_LAN_FILE_BYTES,
+  formatCountdown,
+  formatFileSize,
+  formatLanStatusHint,
+  isPairingQrExpired,
+  type AppSettings,
+  type LanPairingQrResult,
+  type LanSyncStatus,
+} from './lanLinkage';
 import {
   FREE_CRITTER_OPTIONS,
   IMPLICIT_CAT_ACTIONS,
@@ -40,42 +52,7 @@ import {
   type PosterThemeId,
 } from './posterGenerator';
 
-interface AppSettings {
-  x: number | null;
-  y: number | null;
-  scale: number;
-  alwaysOnTop: boolean;
-  clickThroughLocked: boolean;
-  showKeyBubbles: boolean;
-  soundEnabled: boolean;
-  autostart: boolean;
-  catBreed: string;
-  mcpEnabled: boolean;
-  mcpPort: number;
-  keyboardLayout: KeyboardLayoutId;
-  keyboardOrientation: KeyboardOrientation;
-  privacyPasswordGuard: boolean;
-  deskTheme: string;
-  flyingToys: boolean;
-  trashHelper: boolean;
-  equippedAccessory: string;
-  equippedNeckwear: string;
-  equippedDeskProp: string;
-  critterSkin: string;
-  typingSound: string;
-  showCoinPopups: boolean;
-}
-
-type InputEvent =
-  | { kind: 'keyDown'; vk: number; scan: number; repeat: boolean }
-  | { kind: 'keyUp'; vk: number; scan: number }
-  | { kind: 'mouseDown'; button: string }
-  | { kind: 'mouseUp'; button: string }
-  | { kind: 'mouseWheel'; delta: number }
-  | { kind: 'mouseMove'; x: number; y: number; nx: number; ny: number }
-  | { kind: 'privacyTyping' };
-
-type FilterTab = ShopItemCategory | 'owned';
+type FilterTab = ShopItemCategory | 'owned' | 'linkage';
 
 interface UnifiedCardItem {
   id: string;
@@ -98,6 +75,26 @@ const RARITY_LABEL: Record<ShopRarity, string> = {
   legendary: '传说限定',
 };
 
+type InputEvent =
+  | { kind: 'keyDown'; vk: number; scan: number; repeat: boolean }
+  | { kind: 'keyUp'; vk: number; scan: number }
+  | { kind: 'mouseDown'; button: string }
+  | { kind: 'mouseUp'; button: string }
+  | { kind: 'mouseWheel'; delta: number }
+  | { kind: 'mouseMove'; x: number; y: number; nx: number; ny: number }
+  | { kind: 'privacyTyping' };
+
+interface TransferFeedItem {
+  transferId: string;
+  direction: string;
+  fileName: string;
+  sentBytes: number;
+  totalBytes: number;
+  status: string;
+  reason?: string | null;
+  savedPath?: string;
+}
+
 const TABS: Array<{ id: FilterTab; label: string; icon: string }> = [
   { id: 'skin', label: '角色外观', icon: UI_ICONS.cat },
   { id: 'accessory', label: '头顶配饰', icon: UI_ICONS.hat },
@@ -108,6 +105,7 @@ const TABS: Array<{ id: FilterTab; label: string; icon: string }> = [
   { id: 'sound', label: '键轴音效', icon: UI_ICONS.sound },
   { id: 'action', label: '专属动作', icon: UI_ICONS.sparkles },
   { id: 'owned', label: '已拥有', icon: UI_ICONS.bag },
+  { id: 'linkage', label: '手机联动', icon: UI_ICONS.phone },
 ];
 
 let settings: AppSettings | null = null;
@@ -141,6 +139,23 @@ let lastRenderedOwnedKey = '__init__';
 let lastRenderedIntimacyLevel = -1;
 let lastPosterBtnClaimed: boolean | null = null;
 let lastFlowPillLabel = '';
+
+let lanStatus: LanSyncStatus = {
+  enabled: false,
+  running: false,
+  port: 0,
+  deviceId: '',
+  deviceName: 'MiniCat Desktop',
+  fp: '',
+  hosts: [],
+  pairedDevices: [],
+  connectedDeviceIds: [],
+  connectedPeerCount: 0,
+  lastError: null,
+};
+let currentQrResult: LanPairingQrResult | null = null;
+let qrCountdownTimer: number | null = null;
+let transferHistory: TransferFeedItem[] = [];
 
 const canvas = document.getElementById('shop-preview-canvas') as HTMLCanvasElement;
 const engine = new MiniCatEngine(canvas, { embedded: true });
@@ -585,6 +600,15 @@ function syncCatalogAffordability(): void {
 
 function renderCatalog(): void {
   const grid = document.getElementById('catalog-grid');
+  const linkagePane = document.getElementById('linkage-pane');
+  if (activeFilter === 'linkage') {
+    grid?.classList.add('hidden');
+    linkagePane?.classList.remove('hidden');
+    renderLinkagePane();
+    return;
+  }
+  linkagePane?.classList.add('hidden');
+  grid?.classList.remove('hidden');
   if (!grid) return;
   if (wallet) {
     lastRenderedOwnedKey = [...wallet.ownedItems].sort().join(',');
@@ -1012,28 +1036,334 @@ async function triggerDemoTyping(): Promise<void> {
   demoTypingBusy = false;
 }
 
+function updateHeaderLinkagePill(): void {
+  const pill = document.getElementById('btn-open-linkage');
+  const label = document.getElementById('header-linkage-label');
+  if (pill) {
+    pill.classList.toggle('enabled', lanStatus.enabled);
+    pill.classList.toggle('connected', lanStatus.enabled && lanStatus.connectedPeerCount > 0);
+  }
+  if (label) {
+    label.textContent = lanStatus.enabled
+      ? formatLanStatusHint(lanStatus)
+      : '手机联动';
+  }
+}
+
+function updateQrCountdownUI(): void {
+  const badge = document.getElementById('linkage-qr-countdown');
+  const expiredEl = document.getElementById('linkage-qr-expired');
+  if (!lanStatus.enabled || !currentQrResult) {
+    if (badge) badge.textContent = '--:--';
+    expiredEl?.classList.add('hidden');
+    return;
+  }
+  const remaining = currentQrResult.expiresAtMs - Date.now();
+  const expired = isPairingQrExpired(currentQrResult.expiresAtMs);
+  if (badge) badge.textContent = expired ? '00:00' : formatCountdown(remaining);
+  expiredEl?.classList.toggle('hidden', !expired);
+}
+
+function ensureQrCountdownTimer(): void {
+  if (qrCountdownTimer !== null) {
+    window.clearInterval(qrCountdownTimer);
+    qrCountdownTimer = null;
+  }
+  if (lanStatus.enabled && currentQrResult) {
+    updateQrCountdownUI();
+    qrCountdownTimer = window.setInterval(updateQrCountdownUI, 1000);
+  } else {
+    updateQrCountdownUI();
+  }
+}
+
+async function refreshPairingQr(forceRefresh = false): Promise<void> {
+  if (!lanStatus.enabled) {
+    currentQrResult = null;
+    renderLinkagePane();
+    return;
+  }
+  try {
+    currentQrResult = await invoke<LanPairingQrResult>('get_pairing_qr_payload', {
+      forceRefresh,
+    });
+  } catch (err) {
+    currentQrResult = null;
+    if (forceRefresh) {
+      showShopToast(`生成配对码失败: ${String(err)}`, true);
+    }
+  }
+  renderLinkagePane();
+}
+
+function renderLinkagePane(): void {
+  updateHeaderLinkagePill();
+
+  const privacyEl = document.getElementById('linkage-privacy-copy');
+  if (privacyEl) privacyEl.textContent = LAN_PRIVACY_COPY;
+
+  const toggleEl = document.getElementById('linkage-enable-toggle') as HTMLInputElement | null;
+  if (toggleEl) toggleEl.checked = lanStatus.enabled;
+
+  const killBtn = document.getElementById('btn-linkage-kill');
+  killBtn?.classList.toggle('hidden', !lanStatus.enabled);
+
+  const summaryEl = document.getElementById('linkage-status-summary');
+  if (summaryEl) {
+    if (!lanStatus.enabled) {
+      summaryEl.textContent = '当前状态：未开启（纯离线模式）';
+    } else if (lanStatus.lastError && !lanStatus.running) {
+      summaryEl.textContent = `服务异常：${lanStatus.lastError}`;
+    } else if (lanStatus.connectedPeerCount > 0) {
+      summaryEl.textContent = `已连接 ${lanStatus.connectedPeerCount} 台手机 · 端口 ${lanStatus.port} · E2EE 加密中`;
+    } else {
+      summaryEl.textContent = `局域网服务运行中 · 端口 ${lanStatus.port} · 等待手机扫码或重连`;
+    }
+  }
+
+  const nameInput = document.getElementById('linkage-device-name') as HTMLInputElement | null;
+  if (nameInput && document.activeElement !== nameInput) {
+    nameInput.value = settings?.deviceName || lanStatus.deviceName || 'MiniCat Desktop';
+  }
+
+  const qrBox = document.getElementById('linkage-qr-box');
+  const qrOffHint = document.getElementById('linkage-qr-off-hint');
+  const qrCanvas = document.getElementById('linkage-qr-canvas') as HTMLCanvasElement | null;
+  const qrMeta = document.getElementById('linkage-qr-meta');
+  const refreshBtn = document.getElementById('btn-refresh-qr') as HTMLButtonElement | null;
+  const pushCbBtn = document.getElementById('btn-push-clipboard') as HTMLButtonElement | null;
+
+  if (refreshBtn) refreshBtn.disabled = !lanStatus.enabled;
+  if (pushCbBtn) {
+    pushCbBtn.disabled = !lanStatus.enabled || lanStatus.connectedPeerCount === 0;
+  }
+
+  if (!lanStatus.enabled) {
+    qrBox?.classList.add('hidden');
+    qrOffHint?.classList.remove('hidden');
+    if (qrMeta) qrMeta.textContent = '';
+    currentQrResult = null;
+    ensureQrCountdownTimer();
+  } else {
+    qrBox?.classList.remove('hidden');
+    qrOffHint?.classList.add('hidden');
+    if (currentQrResult && qrCanvas) {
+      void QRCode.toCanvas(qrCanvas, currentQrResult.qrJson, {
+        width: 200,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: { dark: '#111214', light: '#ffffff' },
+      }).catch(() => {});
+      if (qrMeta) {
+        const hostsText = currentQrResult.payload.hosts.join(', ');
+        qrMeta.textContent = `地址: ${hostsText} · 端口: ${currentQrResult.payload.port} · 指纹: ${currentQrResult.payload.fp}`;
+      }
+    } else if (qrMeta) {
+      qrMeta.textContent = lanStatus.hosts.length > 0
+        ? `局域网 IP: ${lanStatus.hosts.join(', ')} · 端口: ${lanStatus.port}`
+        : `端口: ${lanStatus.port}`;
+    }
+    ensureQrCountdownTimer();
+  }
+
+  const peerBadge = document.getElementById('linkage-peer-count');
+  if (peerBadge) {
+    peerBadge.textContent = `${lanStatus.pairedDevices.length} 台`;
+  }
+
+  const devList = document.getElementById('linkage-devices-list');
+  if (devList) {
+    devList.innerHTML = '';
+    if (lanStatus.pairedDevices.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'linkage-empty';
+      empty.textContent = '尚未配对任何手机设备';
+      devList.appendChild(empty);
+    } else {
+      for (const dev of lanStatus.pairedDevices) {
+        const row = document.createElement('div');
+        row.className = 'linkage-device-item';
+
+        const info = document.createElement('div');
+        info.className = 'linkage-device-meta';
+
+        const title = document.createElement('div');
+        title.className = 'linkage-device-title';
+        title.textContent = dev.deviceName;
+
+        const badge = document.createElement('span');
+        badge.className = `linkage-conn-badge${dev.connected ? ' online' : ''}`;
+        badge.textContent = dev.connected ? '已连接' : '离线';
+        title.appendChild(badge);
+
+        const sub = document.createElement('div');
+        sub.className = 'linkage-device-id';
+        sub.textContent = `${dev.deviceId.slice(0, 16)}…`;
+
+        info.appendChild(title);
+        info.appendChild(sub);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-ghost linkage-unpair-btn';
+        btn.dataset.unpair = dev.deviceId;
+        btn.textContent = '解除配对';
+
+        row.appendChild(info);
+        row.appendChild(btn);
+        devList.appendChild(row);
+      }
+    }
+  }
+
+  const txList = document.getElementById('linkage-transfers-list');
+  if (txList) {
+    txList.innerHTML = '';
+    if (transferHistory.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'linkage-empty';
+      empty.textContent = '暂无最近传输记录';
+      txList.appendChild(empty);
+    } else {
+      for (const item of transferHistory.slice(0, 8)) {
+        const row = document.createElement('div');
+        row.className = 'linkage-tx-item';
+
+        const left = document.createElement('div');
+        left.className = 'linkage-tx-meta';
+        const dirLabel = item.direction === 'inbound' ? '手机 → PC' : 'PC → 手机';
+        left.textContent = `${dirLabel} · ${item.fileName} (${formatFileSize(item.totalBytes)})`;
+
+        const right = document.createElement('div');
+        right.className = 'linkage-tx-right';
+        const statusSpan = document.createElement('span');
+        statusSpan.className = `linkage-tx-status status-${item.status}`;
+        statusSpan.textContent =
+          item.status === 'saved' || item.status === 'received'
+            ? '已完成'
+            : item.status === 'sending' || item.status === 'receiving'
+              ? '传输中'
+              : item.reason || '失败';
+        right.appendChild(statusSpan);
+
+        if (item.savedPath) {
+          const revealBtn = document.createElement('button');
+          revealBtn.type = 'button';
+          revealBtn.className = 'btn-ghost linkage-reveal-btn';
+          revealBtn.dataset.reveal = item.savedPath;
+          revealBtn.textContent = '查看';
+          right.appendChild(revealBtn);
+        }
+
+        row.appendChild(left);
+        row.appendChild(right);
+        txList.appendChild(row);
+      }
+    }
+  }
+}
+
+function switchFilterTab(tab: FilterTab): void {
+  activeFilter = tab;
+  critterStageForced = tab === 'critter';
+  document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((el) => {
+    el.classList.toggle('active', el.dataset.filter === tab);
+  });
+  syncPreviewEngine();
+  renderCatalog();
+  if (tab === 'linkage' && lanStatus.enabled && (!currentQrResult || isPairingQrExpired(currentQrResult.expiresAtMs))) {
+    void refreshPairingQr(false);
+  }
+}
+
 async function bootstrapShop(): Promise<void> {
   mountStaticIcons();
   mountPosterControls();
   engine.start();
 
   try {
-    const [loadedSettings, loadedWallet, loadedCats] = await Promise.all([
+    const [loadedSettings, loadedWallet, loadedCats, loadedLanStatus] = await Promise.all([
       invoke<AppSettings>('get_settings'),
       invoke<WalletSnapshot>('get_wallet'),
       invoke<CatSkinConfig[]>('get_cats'),
+      invoke<LanSyncStatus>('get_lan_sync_status').catch(() => lanStatus),
     ]);
     settings = loadedSettings;
     wallet = loadedWallet;
+    lanStatus = loadedLanStatus;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       cats = loadedCats;
     }
+    const urlTab = new URLSearchParams(window.location.search).get('tab');
+    if (urlTab === 'linkage') {
+      activeFilter = 'linkage';
+      document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((el) => {
+        el.classList.toggle('active', el.dataset.filter === 'linkage');
+      });
+    }
+    updateHeaderLinkagePill();
     syncPreviewEngine();
     syncWalletUI();
     renderCatalog();
+    if (activeFilter === 'linkage' && lanStatus.enabled) {
+      void refreshPairingQr(false);
+    }
   } catch (err) {
     showShopToast(`加载商城数据失败: ${String(err)}`, true);
   }
+
+  await listen<string>('mini-shop-navigate', (ev) => {
+    if (ev.payload === 'linkage') {
+      switchFilterTab('linkage');
+    }
+  });
+
+  await listen<LanSyncStatus>('mini-lan-status', (ev) => {
+    lanStatus = ev.payload;
+    updateHeaderLinkagePill();
+    if (activeFilter === 'linkage') {
+      if (lanStatus.enabled && !currentQrResult) {
+        void refreshPairingQr(false);
+      } else {
+        renderLinkagePane();
+      }
+    }
+  });
+
+  await listen<TransferFeedItem>('mini-file-transfer-progress', (ev) => {
+    const item = ev.payload;
+    const idx = transferHistory.findIndex((t) => t.transferId === item.transferId);
+    if (idx >= 0) {
+      transferHistory[idx] = { ...transferHistory[idx], ...item };
+    } else {
+      transferHistory.unshift(item);
+      if (transferHistory.length > 20) transferHistory.pop();
+    }
+    if (activeFilter === 'linkage') renderLinkagePane();
+  });
+
+  await listen<{ transferId: string; fileName: string; savedPath: string; sizeBytes: number }>(
+    'mini-file-received',
+    (ev) => {
+      const idx = transferHistory.findIndex((t) => t.transferId === ev.payload.transferId);
+      const entry: TransferFeedItem = {
+        transferId: ev.payload.transferId,
+        direction: 'inbound',
+        fileName: ev.payload.fileName,
+        sentBytes: ev.payload.sizeBytes,
+        totalBytes: ev.payload.sizeBytes,
+        status: 'saved',
+        savedPath: ev.payload.savedPath,
+      };
+      if (idx >= 0) {
+        transferHistory[idx] = entry;
+      } else {
+        transferHistory.unshift(entry);
+        if (transferHistory.length > 20) transferHistory.pop();
+      }
+      if (activeFilter === 'linkage') renderLinkagePane();
+    },
+  );
 
   await listen<WalletSnapshot>('mini-wallet', (ev) => {
     wallet = ev.payload;
@@ -1089,14 +1419,154 @@ async function bootstrapShop(): Promise<void> {
     if (!btn) return;
     const f = btn.dataset.filter as FilterTab;
     if (!f) return;
-    activeFilter = f;
-    critterStageForced = f === 'critter';
-    document.querySelectorAll<HTMLButtonElement>('[data-filter]').forEach((el) => {
-      el.classList.toggle('active', el.dataset.filter === f);
-    });
-    syncPreviewEngine();
-    renderCatalog();
+    switchFilterTab(f);
   });
+
+  document.getElementById('btn-open-linkage')?.addEventListener('click', () => {
+    switchFilterTab('linkage');
+  });
+
+  const handleToggleLanSync = async (enabled: boolean) => {
+    try {
+      lanStatus = await invoke<LanSyncStatus>('set_lan_sync_enabled', { enabled });
+      if (settings) settings = { ...settings, lanSyncEnabled: lanStatus.enabled };
+      if (enabled) {
+        await refreshPairingQr(true);
+        showShopToast('已开启局域网端到端加密联动');
+      } else {
+        currentQrResult = null;
+        renderLinkagePane();
+        showShopToast('已一键关闭跨端联动');
+      }
+    } catch (err) {
+      showShopToast(`切换跨端联动失败: ${String(err)}`, true);
+      renderLinkagePane();
+    }
+  };
+
+  document.getElementById('linkage-enable-toggle')?.addEventListener('change', (e) => {
+    const checked = (e.target as HTMLInputElement).checked;
+    void handleToggleLanSync(checked);
+  });
+
+  document.getElementById('btn-linkage-kill')?.addEventListener('click', () => {
+    void handleToggleLanSync(false);
+  });
+
+  document.getElementById('btn-save-device-name')?.addEventListener('click', async () => {
+    const input = document.getElementById('linkage-device-name') as HTMLInputElement | null;
+    const raw = input?.value.trim() || '';
+    if (!raw) {
+      showShopToast('设备名称不能为空', true);
+      return;
+    }
+    await applySettingPatch({ deviceName: raw });
+    lanStatus = await invoke<LanSyncStatus>('get_lan_sync_status').catch(() => lanStatus);
+    if (lanStatus.enabled) {
+      await refreshPairingQr(true);
+    } else {
+      renderLinkagePane();
+    }
+    showShopToast('设备名称已保存');
+  });
+
+  document.getElementById('btn-refresh-qr')?.addEventListener('click', () => {
+    void refreshPairingQr(true);
+  });
+
+  document.getElementById('btn-push-clipboard')?.addEventListener('click', async () => {
+    try {
+      await invoke('push_clipboard_to_phone');
+      showShopToast('已推送桌面剪贴板到手机');
+    } catch (err) {
+      showShopToast(`推送剪贴板失败: ${String(err)}`, true);
+    }
+  });
+
+  document.getElementById('btn-open-received-dir')?.addEventListener('click', () => {
+    void invoke('open_received_folder').catch((err) => {
+      showShopToast(`打开目录失败: ${String(err)}`, true);
+    });
+  });
+
+  document.getElementById('linkage-devices-list')?.addEventListener('click', async (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-unpair]');
+    const deviceId = btn?.dataset.unpair;
+    if (!deviceId) return;
+    try {
+      lanStatus = await invoke<LanSyncStatus>('unpair_device', { deviceId });
+      renderLinkagePane();
+      showShopToast('已解除设备配对');
+    } catch (err) {
+      showShopToast(`解除配对失败: ${String(err)}`, true);
+    }
+  });
+
+  document.getElementById('linkage-transfers-list')?.addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-reveal]');
+    const path = btn?.dataset.reveal;
+    if (!path) return;
+    void invoke('reveal_received_file', { path }).catch((err) => {
+      showShopToast(`查看文件失败: ${String(err)}`, true);
+    });
+  });
+
+  const fileInputEl = document.getElementById('linkage-file-input') as HTMLInputElement | null;
+  document.getElementById('btn-linkage-pick-files')?.addEventListener('click', () => {
+    if (!lanStatus.enabled || lanStatus.connectedPeerCount === 0) {
+      showShopToast('请先开启联动并连接手机设备', true);
+      return;
+    }
+    fileInputEl?.click();
+  });
+
+  fileInputEl?.addEventListener('change', async () => {
+    const files = Array.from(fileInputEl.files || []);
+    fileInputEl.value = '';
+    if (files.length === 0) return;
+    for (const file of files) {
+      if (file.size > MAX_LAN_FILE_BYTES) {
+        showShopToast(`文件 ${file.name} 超过 100 MiB 限制`, true);
+        continue;
+      }
+      try {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        await invoke<string>('send_file_bytes_to_phone', buf, {
+          headers: {
+            'x-file-name': encodeURIComponent(file.name),
+            'x-mime-type': file.type || 'application/octet-stream',
+          },
+        });
+        showShopToast(`已发送 ${file.name} 到手机`);
+      } catch (err) {
+        showShopToast(`发送 ${file.name} 失败: ${String(err)}`, true);
+      }
+    }
+  });
+
+  const dropzoneEl = document.getElementById('linkage-dropzone');
+  try {
+    await getCurrentWebview().onDragDropEvent(async (event) => {
+      if (activeFilter !== 'linkage') return;
+      const p = event.payload;
+      if (p.type === 'enter' || p.type === 'over') {
+        dropzoneEl?.classList.add('drag-over');
+      } else if (p.type === 'leave') {
+        dropzoneEl?.classList.remove('drag-over');
+      } else if (p.type === 'drop') {
+        dropzoneEl?.classList.remove('drag-over');
+        if (p.paths.length === 0) return;
+        try {
+          await invoke<string[]>('send_files_to_phone', { paths: p.paths });
+          showShopToast(`已发送 ${p.paths.length} 个文件到手机`);
+        } catch (err) {
+          showShopToast(`发送文件失败: ${String(err)}`, true);
+        }
+      }
+    });
+  } catch {
+    // ignore if webview drag-drop unavailable
+  }
 
   const openPosterGenerator = async () => {
     const modal = document.getElementById('poster-modal');

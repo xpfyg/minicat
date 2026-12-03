@@ -87,6 +87,12 @@ pub struct AppSettings {
     pub typing_sound: String,
     #[serde(default = "default_show_coin_popups")]
     pub show_coin_popups: bool,
+    #[serde(default = "default_lan_sync_enabled")]
+    pub lan_sync_enabled: bool,
+    #[serde(default = "default_lan_sync_port")]
+    pub lan_sync_port: u16,
+    #[serde(default = "default_device_name")]
+    pub device_name: String,
 }
 
 pub fn default_desk_theme() -> String {
@@ -123,6 +129,32 @@ fn default_typing_sound() -> String {
 
 fn default_show_coin_popups() -> bool {
     true
+}
+
+fn default_lan_sync_enabled() -> bool {
+    false
+}
+
+fn default_lan_sync_port() -> u16 {
+    0
+}
+
+pub fn default_device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "MiniCat Desktop".to_string())
+}
+
+pub fn normalize_device_name(raw: &str) -> String {
+    let trimmed: String = raw.trim().chars().take(64).collect();
+    if trimmed.is_empty() {
+        default_device_name()
+    } else {
+        trimmed
+    }
 }
 
 pub fn normalize_equipped_accessory(raw: &str) -> String {
@@ -218,6 +250,9 @@ impl Default for AppSettings {
             critter_skin: default_critter_skin(),
             typing_sound: default_typing_sound(),
             show_coin_popups: default_show_coin_popups(),
+            lan_sync_enabled: default_lan_sync_enabled(),
+            lan_sync_port: default_lan_sync_port(),
+            device_name: normalize_device_name(&default_device_name()),
         }
     }
 }
@@ -252,11 +287,19 @@ pub fn config_path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
 
+pub fn parse_settings_json(content: &str) -> Option<AppSettings> {
+    if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(content) {
+        parsed.scale = parsed.scale.clamp(0.20, 1.50);
+        parsed.device_name = normalize_device_name(&parsed.device_name);
+        return Some(parsed);
+    }
+    None
+}
+
 pub fn load_settings() -> AppSettings {
     let path = config_path();
     if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
-            parsed.scale = parsed.scale.clamp(0.20, 1.50);
+        if let Some(parsed) = parse_settings_json(&content) {
             return parsed;
         }
     }
@@ -479,4 +522,74 @@ pub fn create_desktop_shortcut() -> Result<String, String> {
 #[cfg(not(windows))]
 pub fn create_desktop_shortcut() -> Result<String, String> {
     Ok("Desktop shortcut is managed via Applications on this OS".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_settings_json_deserializes_with_lan_sync_disabled_by_default() {
+        let legacy_json = r#"{
+            "x": 100,
+            "y": 200,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false
+        }"#;
+
+        let parsed: AppSettings =
+            serde_json::from_str(legacy_json).expect("legacy settings.json must deserialize");
+        assert!(!parsed.lan_sync_enabled);
+        assert_eq!(parsed.lan_sync_port, 0);
+        assert!(!parsed.device_name.trim().is_empty());
+        assert_eq!(parsed.cat_breed, "black");
+    }
+
+    #[test]
+    fn normalize_device_name_trims_truncates_and_falls_back() {
+        assert!(!normalize_device_name("   ").is_empty());
+        assert_eq!(normalize_device_name("  My MacBook  "), "My MacBook");
+        let long = "a".repeat(100);
+        assert_eq!(normalize_device_name(&long).chars().count(), 64);
+    }
+
+    #[test]
+    fn parse_settings_json_normalizes_device_name_and_scale() {
+        let raw = format!(
+            r#"{{
+                "x": 10,
+                "y": 20,
+                "scale": 9.9,
+                "alwaysOnTop": true,
+                "clickThroughLocked": false,
+                "showKeyBubbles": true,
+                "soundEnabled": true,
+                "autostart": false,
+                "deviceName": "   {}   "
+            }}"#,
+            "Z".repeat(100)
+        );
+        let parsed = parse_settings_json(&raw).expect("settings json should parse");
+        assert!((parsed.scale - 1.50).abs() < 1e-9);
+        assert_eq!(parsed.device_name.chars().count(), 64);
+
+        let blank_raw = r#"{
+            "x": null,
+            "y": null,
+            "scale": 0.05,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false,
+            "deviceName": "   "
+        }"#;
+        let parsed_blank = parse_settings_json(blank_raw).expect("blank deviceName should parse");
+        assert!((parsed_blank.scale - 0.20).abs() < 1e-9);
+        assert!(!parsed_blank.device_name.trim().is_empty());
+    }
 }

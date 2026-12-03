@@ -210,6 +210,13 @@ export class MiniCatEngine {
   private trashHoldUntil = 0;
   private trashPapers: Array<{ x: number; y: number; vx: number; vy: number; rot: number; age: number }> = [];
   private trashFx: Array<{ x: number; y: number; age: number; text: string }> = [];
+  private phoneDropEligible = false;
+  private trashDragAllowed = true;
+  private catDropHover = false;
+  private transferFx: Array<{ x: number; y: number; age: number; text: string; color: string }> = [];
+  private remoteTypingBubbleAt = -10000;
+  public onMoodChange: ((mood: CatMood) => void) | null = null;
+  private lastEmittedMood: CatMood = 'neutral';
   private happyAmount = 0;
   private curiousAmount = 0;
   private sleepyAmount = 0;
@@ -483,16 +490,122 @@ export class MiniCatEngine {
    * Files are being dragged somewhere on screen: pull the trash can out from behind the cat.
    * `side` = which way to hand it ('right' when the cat sits on the left half of the screen).
    */
-  public setFileDrag(active: boolean, count = 0, side?: 'left' | 'right'): void {
+  public setFileDrag(
+    active: boolean,
+    count = 0,
+    side?: 'left' | 'right',
+    opts?: { showTrash?: boolean; allowPhoneDrop?: boolean },
+  ): void {
+    this.trashDragAllowed = opts?.showTrash ?? true;
+    if (opts?.allowPhoneDrop !== undefined) {
+      this.phoneDropEligible = opts.allowPhoneDrop;
+    }
     if (active) {
       // Hand-off side follows the cursor (left / right of the cat) — see updateTrash().
       void side;
-      this.trashWanted = true;
+      if (this.trashDragAllowed) {
+        this.trashWanted = true;
+      }
       if (count > 0) this.trashCount = count;
-    } else if (this.trashWanted) {
-      this.trashWanted = false;
-      // Short grace period so a drop event arriving right after mouse-up still lands in the can
-      this.trashHoldUntil = Math.max(this.trashHoldUntil, performance.now() + 450);
+    } else {
+      if (this.trashWanted) {
+        this.trashWanted = false;
+        // Short grace period so a drop event arriving right after mouse-up still lands in the can
+        this.trashHoldUntil = Math.max(this.trashHoldUntil, performance.now() + 450);
+      }
+      this.catDropHover = false;
+    }
+  }
+
+  public setPhoneDropEligible(eligible: boolean): void {
+    this.phoneDropEligible = eligible;
+    if (!eligible) this.catDropHover = false;
+  }
+
+  public isPointOverCat(lx: number, ly: number): boolean {
+    if (this.catBreed === 'dafeiyu') {
+      const cx = this.keyboardLayout === '108' ? 268 : 192;
+      const cy = 200;
+      const rx = 95;
+      const ry = 115;
+      if (ly > this.kbCenterY - this.kbHeight * 0.34) return false;
+      return ((lx - cx) / rx) ** 2 + ((ly - cy) / ry) ** 2 <= 1;
+    }
+    const mid = this.spinePoint(0.55, 0);
+    const rx = 82;
+    const ry = 118;
+    return ((lx - mid.x) / rx) ** 2 + ((ly - mid.y) / ry) ** 2 <= 1;
+  }
+
+  public updateDragHover(lx: number, ly: number): void {
+    this.cursorRelX = Math.max(0, Math.min(1, lx / Math.max(1, this.logicalW)));
+    this.cursorRelY = Math.max(0, Math.min(1, ly / Math.max(1, this.logicalH)));
+    this.trashHover = this.trashDragAllowed && this.isPointOverTrash(lx, ly);
+    this.catDropHover =
+      this.phoneDropEligible && !this.trashHover && this.isPointOverCat(lx, ly);
+  }
+
+  public isCatDropHovered(): boolean {
+    return this.catDropHover;
+  }
+
+  public onFilesSentToPhone(count: number): void {
+    const head = this.spinePoint(0.08, 0);
+    this.transferFx.push({
+      x: head.x,
+      y: head.y - 26,
+      age: 0,
+      text: `📱 已发送 ${count} 个文件`,
+      color: '#38bdf8',
+    });
+    this.earTwitchLeft = 0.9;
+    this.earTwitchRight = 0.9;
+    this.spawnMoodGlyph('happy');
+  }
+
+  public onFileReceivedFromPhone(fileName: string): void {
+    const head = this.spinePoint(0.08, 0);
+    const shortName = fileName.length > 16 ? `${fileName.slice(0, 14)}…` : fileName;
+    this.transferFx.push({
+      x: head.x,
+      y: head.y - 26,
+      age: 0,
+      text: `📥 收到 ${shortName}`,
+      color: '#c8f538',
+    });
+    this.earTwitchLeft = 0.9;
+    this.earTwitchRight = 0.9;
+    this.spawnMoodGlyph('happy');
+  }
+
+  public onClipboardSynced(): void {
+    const head = this.spinePoint(0.08, 0);
+    this.transferFx.push({
+      x: head.x,
+      y: head.y - 24,
+      age: 0,
+      text: '📋 剪贴板已同步',
+      color: '#38bdf8',
+    });
+    this.earTwitchRight = 0.7;
+  }
+
+  public onRemoteTyping(action: 'commit' | 'backspace' | 'enter'): void {
+    if (this.isStriking()) return;
+    const now = performance.now();
+    this.bodyBob = Math.min(0.85, this.bodyBob + (action === 'enter' ? 0.55 : 0.35));
+    this.earTwitchRight = 0.65;
+    this.lastAnyKeyAt = now;
+    if (!this.privacyMode && now - this.remoteTypingBubbleAt >= 800) {
+      this.remoteTypingBubbleAt = now;
+      const head = this.spinePoint(0.12, 0);
+      this.transferFx.push({
+        x: head.x + 28,
+        y: head.y - 18,
+        age: 0,
+        text: '📱',
+        color: '#c8f538',
+      });
     }
   }
 
@@ -870,6 +983,8 @@ export class MiniCatEngine {
       this.trashAmount > 0.001 ||
       this.trashPapers.length > 0 ||
       this.trashFx.length > 0 ||
+      this.transferFx.length > 0 ||
+      this.catDropHover ||
       this.coinPops.length > 0 ||
       this.meritPops.length > 0 ||
       this.forcedCritterPreview ||
@@ -2288,6 +2403,8 @@ export class MiniCatEngine {
     this.trashPapers = this.trashPapers.filter((p) => !(p.vy > 0 && p.y > openingY + 2) && p.age < 2);
     for (const f of this.trashFx) f.age += dt;
     this.trashFx = this.trashFx.filter((f) => f.age < 1.6);
+    for (const f of this.transferFx) f.age += dt;
+    this.transferFx = this.transferFx.filter((f) => f.age < 1.8);
 
     // Paw on the hand-off side grips the can's rim while it's out front.
     const holdPaw = this.trashSide > 0 ? this.rightPaw : this.leftPaw;
@@ -2518,6 +2635,69 @@ export class MiniCatEngine {
       ctx.shadowBlur = 4;
       ctx.fillText(f.text, f.x, f.y - f.age * 26);
       ctx.restore();
+    }
+  }
+
+  private drawLanTransferEffects(ctx: CanvasRenderingContext2D): void {
+    if (this.catDropHover && !this.privacyMode) {
+      const center =
+        this.catBreed === 'dafeiyu'
+          ? { x: this.keyboardLayout === '108' ? 268 : 192, y: 192 }
+          : this.spinePoint(0.5, 0);
+      const pulse = 0.72 + 0.28 * Math.sin(this.elapsed * 7.0);
+      ctx.save();
+      ctx.strokeStyle = `rgba(56, 189, 248, ${(0.78 * pulse).toFixed(2)})`;
+      ctx.fillStyle = `rgba(56, 189, 248, ${(0.1 * pulse).toFixed(2)})`;
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([7, 5]);
+      ctx.lineDashOffset = -this.elapsed * 22;
+      ctx.beginPath();
+      ctx.ellipse(center.x, center.y, 76, 98, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const label =
+        this.trashCount > 1 ? `松手发给手机 (${this.trashCount})` : '松手发给手机';
+      ctx.font = '700 11px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+      const tw = ctx.measureText(label).width + 18;
+      const px = Math.max(tw / 2 + 4, Math.min(this.logicalW - tw / 2 - 4, center.x));
+      const py = Math.max(20, center.y - 108);
+      ctx.fillStyle = 'rgba(16, 20, 28, 0.9)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = 1.2;
+      this.roundRect(ctx, px - tw / 2, py - 10, tw, 20, 10);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, px, py + 0.5);
+      ctx.restore();
+    }
+
+    if (!this.privacyMode) {
+      for (const f of this.transferFx) {
+        const a = f.age < 0.18 ? f.age / 0.18 : Math.max(0, 1 - (f.age - 0.85) / 0.95);
+        if (a <= 0.01) continue;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, Math.min(1, a));
+        ctx.font = '800 12px "Segoe UI", "PingFang SC", system-ui, sans-serif';
+        const tw = ctx.measureText(f.text).width + 16;
+        const px = Math.max(tw / 2 + 4, Math.min(this.logicalW - tw / 2 - 4, f.x));
+        const py = f.y - f.age * 24;
+        ctx.fillStyle = 'rgba(18, 22, 30, 0.88)';
+        ctx.strokeStyle = f.color;
+        ctx.lineWidth = 1.1;
+        this.roundRect(ctx, px - tw / 2, py - 10, tw, 20, 10);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = f.color;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(f.text, px, py + 0.5);
+        ctx.restore();
+      }
     }
   }
 
@@ -2803,6 +2983,10 @@ export class MiniCatEngine {
         this.moodChangedAt = now;
         this.nextMoodGlyphAt = 0;
       }
+    }
+    if (this.mood !== this.lastEmittedMood) {
+      this.lastEmittedMood = this.mood;
+      this.onMoodChange?.(this.mood);
     }
 
     if (this.mood === 'relaxed' && !this.privacyMode && now >= this.nextMusicNoteAt) {
@@ -3527,8 +3711,9 @@ export class MiniCatEngine {
       this.drawMouseBadges(ctx);
     }
 
-    // Layer 6: paper sheets falling into the can & the flying critter toy on top of everything
+    // Layer 6: paper sheets falling into the can, LAN transfer effects & the flying critter toy
     this.drawTrashFx(ctx);
+    this.drawLanTransferEffects(ctx);
     this.drawCritterLayer(ctx);
 
     ctx.restore();

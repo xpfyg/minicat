@@ -6,6 +6,7 @@ mod cursor_hide;
 mod economy;
 mod file_drag;
 mod input_hook;
+mod lan_sync;
 mod mcp;
 mod media;
 mod privacy;
@@ -183,6 +184,8 @@ pub struct AppState {
     pub update_banner_open: Arc<AtomicBool>,
     pub paused_guard: Arc<AtomicBool>,
     pub file_drag_active: Arc<AtomicBool>,
+    pub lan_connected: Arc<AtomicBool>,
+    pub lan_sync_menu_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -243,6 +246,7 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
     patch.equipped_desk_prop = config::normalize_equipped_desk_prop(&patch.equipped_desk_prop);
     patch.critter_skin = config::normalize_critter_skin(&patch.critter_skin);
     patch.typing_sound = config::normalize_typing_sound(&patch.typing_sound);
+    patch.device_name = config::normalize_device_name(&patch.device_name);
 
     let (prev_autostart, prev_scale, prev_layout) = {
         let s = state.settings.lock().unwrap();
@@ -272,6 +276,8 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
         *s = patch.clone();
         save_settings(&s);
     }
+    tray::sync_lan_toggle(&app, patch.lan_sync_enabled);
+    lan_sync::on_settings_updated(&app, &patch);
     let _ = app.emit("mini-settings", patch.clone());
     patch
 }
@@ -534,18 +540,43 @@ async fn dev_vault_exec(
     Ok(snap)
 }
 
-pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
+pub fn open_or_focus_shop_window_with_tab(
+    app: &AppHandle,
+    tab: Option<&str>,
+) -> Result<(), String> {
+    let clean_tab: Option<String> = tab.and_then(|t| {
+        let filtered: String = t
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if filtered.is_empty() {
+            None
+        } else {
+            Some(filtered)
+        }
+    });
+
     if let Some(win) = app.get_webview_window("shop") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        if let Some(t) = clean_tab {
+            let _ = app.emit_to("shop", "mini-shop-navigate", t);
+        }
         return Ok(());
     }
+
+    let url_path = match clean_tab {
+        Some(t) => format!("shop.html?tab={}", t),
+        None => "shop.html".to_string(),
+    };
 
     let mut builder = tauri::WebviewWindowBuilder::new(
         app,
         "shop",
-        tauri::WebviewUrl::App("shop.html".into()),
+        tauri::WebviewUrl::App(url_path.into()),
     )
     .title("MiniCat 皮肤商城")
     .inner_size(960.0, 640.0)
@@ -577,15 +608,23 @@ pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("无法打开皮肤商城窗口: {}", e))
 }
 
+#[allow(dead_code)]
+pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
+    open_or_focus_shop_window_with_tab(app, None)
+}
+
 #[tauri::command]
-async fn open_shop_window(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open_or_focus_shop_window(&app))
-        .await
-        .map_err(|e| format!("打开商城任务异常: {}", e))?
+async fn open_shop_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_or_focus_shop_window_with_tab(&app, tab.as_deref())
+    })
+    .await
+    .map_err(|e| format!("打开商城任务异常: {}", e))?
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    lan_sync::shutdown();
     economy::flush();
     shutdown_pet_windows();
     app.exit(0);
@@ -638,6 +677,9 @@ pub fn reload_and_emit_all(app: &AppHandle) {
             );
         }
     }
+
+    tray::sync_lan_toggle(app, disk_settings.lan_sync_enabled);
+    lan_sync::on_settings_updated(app, &disk_settings);
 
     let _ = app.emit("mini-cats", cats);
     let _ = app.emit("mini-settings", disk_settings);
@@ -1941,6 +1983,8 @@ pub fn run() {
     let paused_guard = Arc::new(AtomicBool::new(false));
     let file_drag_active = Arc::new(AtomicBool::new(false));
     let file_drag_for_setup = file_drag_active.clone();
+    let lan_connected = Arc::new(AtomicBool::new(false));
+    let lan_connected_for_setup = lan_connected.clone();
 
     let settings_for_setup = settings_arc.clone();
     let menu_for_setup = menu_open.clone();
@@ -1958,6 +2002,8 @@ pub fn run() {
             update_banner_open,
             paused_guard,
             file_drag_active,
+            lan_connected,
+            lan_sync_menu_item: Mutex::new(None),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -2034,10 +2080,12 @@ pub fn run() {
                 paused_for_setup.clone(),
             );
             cursor_hide::init(handle.clone());
+            lan_sync::init(&handle, &s, lan_connected_for_setup.clone());
             file_drag::start_file_drag_watcher(
                 handle.clone(),
                 file_drag_for_setup.clone(),
                 settings_for_setup.clone(),
+                lan_connected_for_setup,
             );
             start_hit_test_loop(
                 handle.clone(),
@@ -2119,12 +2167,23 @@ pub fn run() {
             purchase_shop_item,
             dev_vault_exec,
             open_shop_window,
+            lan_sync::get_lan_sync_status,
+            lan_sync::set_lan_sync_enabled,
+            lan_sync::get_pairing_qr_payload,
+            lan_sync::unpair_device,
+            lan_sync::send_files_to_phone,
+            lan_sync::send_file_bytes_to_phone,
+            lan_sync::report_cat_mood,
+            lan_sync::push_clipboard_to_phone,
+            lan_sync::reveal_received_file,
+            lan_sync::open_received_folder,
             quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while running MiniCat")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                lan_sync::shutdown();
                 economy::flush();
                 cursor_hide::restore_now();
             }

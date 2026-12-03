@@ -19,6 +19,16 @@ fn default_tray_tooltip() -> &'static str {
     "MiniCat"
 }
 
+pub fn sync_lan_toggle(app: &AppHandle, enabled: bool) {
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(guard) = state.lan_sync_menu_item.lock() {
+            if let Some(ref item) = *guard {
+                let _ = item.set_checked(enabled);
+            }
+        }
+    }
+}
+
 pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
     let toggle_show = MenuItem::with_id(app, "toggle_show", "显示 / 隐藏小黑猫", true, None::<&str>)?;
     let open_shop = MenuItem::with_id(app, "open_shop", "皮肤商城（外观 · 装扮 · 键鼠）", true, None::<&str>)?;
@@ -96,6 +106,26 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
         initial.mcp_enabled,
         None::<&str>,
     )?;
+    let lan_sync_toggle = CheckMenuItem::with_id(
+        app,
+        "lan_sync_toggle",
+        "跨端手机联动（局域网加密）",
+        true,
+        initial.lan_sync_enabled,
+        None::<&str>,
+    )?;
+    let open_lan_pairing = MenuItem::with_id(
+        app,
+        "open_lan_pairing",
+        "手机联动 / 配对二维码",
+        true,
+        None::<&str>,
+    )?;
+    if let Some(state) = app.try_state::<AppState>() {
+        if let Ok(mut guard) = state.lan_sync_menu_item.lock() {
+            *guard = Some(lan_sync_toggle.clone());
+        }
+    }
 
     let scale_25 = MenuItem::with_id(app, "scale_25", "25%（迷你）", true, None::<&str>)?;
     let scale_50 = MenuItem::with_id(app, "scale_50", "50%（小巧）", true, None::<&str>)?;
@@ -202,6 +232,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             &reset_pos,
             &autostart,
             &mcp_toggle,
+            &lan_sync_toggle,
+            &open_lan_pairing,
             &check_update,
             &sep2,
             &quit,
@@ -227,6 +259,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             &reset_pos,
             &autostart,
             &mcp_toggle,
+            &lan_sync_toggle,
+            &open_lan_pairing,
             &check_update,
             &sep2,
             &quit,
@@ -251,6 +285,8 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
             &reset_pos,
             &autostart,
             &mcp_toggle,
+            &lan_sync_toggle,
+            &open_lan_pairing,
             &check_update,
             &sep2,
             &quit,
@@ -403,6 +439,22 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                     let _ = mcp_toggle.set_checked(enabled);
                     let _ = app.emit("mini-settings", s.clone());
                 }
+                "lan_sync_toggle" => {
+                    let next = !state.settings.lock().unwrap().lan_sync_enabled;
+                    let app_clone = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = crate::lan_sync::set_lan_sync_enabled_internal(&app_clone, next);
+                    });
+                }
+                "open_lan_pairing" => {
+                    let app_clone = app.clone();
+                    std::thread::spawn(move || {
+                        let _ = crate::open_or_focus_shop_window_with_tab(
+                            &app_clone,
+                            Some("linkage"),
+                        );
+                    });
+                }
                 "scale_25" => apply_scale_and_save(app, 0.25),
                 "scale_50" => apply_scale_and_save(app, 0.5),
                 "scale_75" => apply_scale_and_save(app, 0.75),
@@ -473,6 +525,7 @@ pub fn setup_tray(app: &AppHandle, initial: &AppSettings) -> tauri::Result<()> {
                 }
                 "reset_pos" => reset_window_position(app),
                 "quit" => {
+                    crate::lan_sync::shutdown();
                     shutdown_pet_windows();
                     app.exit(0);
                 }

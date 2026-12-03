@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -348,6 +348,10 @@ struct EconomyCore {
     // Interaction XP cooldowns
     last_pet_xp_at: Option<Instant>,
     last_critter_xp_at: Option<Instant>,
+
+    // Bounded idempotency cache for cross-device remote sync events
+    remote_seen_ids: VecDeque<String>,
+    remote_seen_set: HashSet<String>,
 }
 
 impl EconomyCore {
@@ -390,6 +394,8 @@ impl EconomyCore {
             flow_active_secs: 0.0,
             last_pet_xp_at: None,
             last_critter_xp_at: None,
+            remote_seen_ids: VecDeque::with_capacity(512),
+            remote_seen_set: HashSet::with_capacity(512),
         }
     }
 
@@ -755,6 +761,64 @@ impl EconomyCore {
         self.dirty = true;
         Ok((rule, gx, lu))
     }
+
+    fn apply_remote_delta(
+        &mut self,
+        source_device: &str,
+        event_id: &str,
+        keystrokes_delta: u32,
+        coins_delta: u32,
+        intimacy_xp_delta: u32,
+        _now: Instant,
+        today: &str,
+    ) -> Option<(u64, u32, Option<u8>, bool)> {
+        let dev = source_device.trim();
+        let ev = event_id.trim();
+        if dev.is_empty() || ev.is_empty() {
+            return None;
+        }
+        let dedup_key = format!("{}:{}", dev, ev);
+        if self.remote_seen_set.contains(&dedup_key) {
+            return None;
+        }
+        if self.remote_seen_ids.len() >= 512 {
+            if let Some(old) = self.remote_seen_ids.pop_front() {
+                self.remote_seen_set.remove(&old);
+            }
+        }
+        self.remote_seen_ids.push_back(dedup_key.clone());
+        self.remote_seen_set.insert(dedup_key);
+
+        let ks = (keystrokes_delta as u64).min(500);
+        let coins_req = (coins_delta as u64).min(100);
+        let xp_req = intimacy_xp_delta.min(50);
+        if ks == 0 && coins_req == 0 && xp_req == 0 {
+            return None;
+        }
+
+        self.ensure_day(today);
+
+        self.wallet.lifetime_keys = self.wallet.lifetime_keys.saturating_add(ks);
+        self.wallet.today_inputs = self.wallet.today_inputs.saturating_add(ks).min(DAILY_CAP);
+
+        let work_room = DAILY_WORK_COIN_CAP.saturating_sub(self.today_work_coins());
+        let minted = coins_req.min(work_room);
+        if minted > 0 {
+            self.wallet.coins = self.wallet.coins.saturating_add(minted);
+            self.wallet.today_coins_earned = self.wallet.today_coins_earned.saturating_add(minted);
+        }
+
+        let (gx, lu) = self.add_xp(xp_req);
+
+        let mut cap_just_reached = false;
+        if self.is_at_daily_cap() && !self.daily_cap_notified {
+            self.daily_cap_notified = true;
+            cap_just_reached = true;
+        }
+
+        self.dirty = true;
+        Some((minted, gx, lu, cap_just_reached))
+    }
 }
 
 fn load_wallet_from_disk() -> WalletDisk {
@@ -918,6 +982,31 @@ pub fn purchase_item(item_id: &str) -> Result<(WalletSnapshot, &'static ShopItem
     guard.last_save = now;
     let snap = guard.snapshot_with(now, 0, None, false, gx, lu);
     Ok((snap, rule))
+}
+
+pub fn apply_remote_sync_delta(
+    source_device: &str,
+    event_id: &str,
+    keystrokes_delta: u32,
+    coins_delta: u32,
+    intimacy_xp_delta: u32,
+) -> Option<WalletSnapshot> {
+    let now = Instant::now();
+    let today = today_ymd_utc8();
+    let mut guard = core().lock().unwrap();
+    let (minted, gx, lu, cap_just_reached) = guard.apply_remote_delta(
+        source_device,
+        event_id,
+        keystrokes_delta,
+        coins_delta,
+        intimacy_xp_delta,
+        now,
+        &today,
+    )?;
+    save_wallet_to_disk(&guard.wallet);
+    guard.dirty = false;
+    guard.last_save = now;
+    Some(guard.snapshot_with(now, minted, None, cap_just_reached, gx, lu))
 }
 
 // ---------------------------------------------------------------------------
@@ -1304,5 +1393,99 @@ mod tests {
         assert_eq!(core.wallet.today_inputs, DAILY_CAP);
         apply_dev_action(&mut core, "reset_daily", 0, "2026-12-01").unwrap();
         assert_eq!(core.wallet.today_inputs, 0);
+    }
+
+    #[test]
+    fn remote_sync_delta_is_idempotent_bounded_and_resigns_wallet() {
+        let t0 = Instant::now();
+        let mut core = EconomyCore::new(WalletDisk::new_default("2026-12-03".to_string()), t0);
+        assert_eq!(core.wallet.coins, 300);
+
+        // Oversized deltas are clamped (ks <= 500, coins <= 100, xp <= 50)
+        let res1 = core
+            .apply_remote_delta("ios-1", "ev-1", 9999, 9999, 9999, t0, "2026-12-03")
+            .expect("first remote event should apply");
+        assert_eq!(res1, (100, 50, None, false));
+        assert_eq!(core.wallet.lifetime_keys, 500);
+        assert_eq!(core.wallet.today_inputs, 500);
+        assert_eq!(core.wallet.coins, 400);
+        assert_eq!(core.wallet.intimacy_xp, 50);
+
+        // Duplicate (source_device, event_id) is idempotent
+        assert!(core
+            .apply_remote_delta("ios-1", "ev-1", 10, 5, 5, t0, "2026-12-03")
+            .is_none());
+        assert_eq!(core.wallet.coins, 400);
+
+        // Different source_device with same event_id is distinct
+        let res2 = core
+            .apply_remote_delta("ios-2", "ev-1", 20, 3, 4, t0, "2026-12-03")
+            .expect("distinct device should apply");
+        assert_eq!(res2, (3, 4, None, false));
+        assert_eq!(core.wallet.coins, 403);
+
+        // Respects DAILY_WORK_COIN_CAP (2000)
+        core.wallet.today_coins_earned = DAILY_WORK_COIN_CAP - 2;
+        let res3 = core
+            .apply_remote_delta("ios-1", "ev-2", 50, 50, 0, t0, "2026-12-03")
+            .expect("partial room should apply");
+        assert_eq!(res3.0, 2);
+        assert_eq!(core.today_work_coins(), DAILY_WORK_COIN_CAP);
+
+        // Bounded cache (512 entries): pushing 515 events evicts earliest
+        for i in 0..515 {
+            let _ = core.apply_remote_delta("ios-3", &format!("ev-{}", i), 1, 0, 0, t0, "2026-12-03");
+        }
+        assert_eq!(core.remote_seen_ids.len(), 512);
+
+        // Re-signing WalletDisk produces valid signature
+        core.wallet.sig = core.wallet.compute_sig();
+        assert!(core.wallet.verify_sig());
+    }
+
+    #[test]
+    fn remote_sync_delta_rejects_empty_event_id_and_bounds_cache_over_1000() {
+        let t0 = Instant::now();
+        let mut core = EconomyCore::new(WalletDisk::new_default("2026-12-03".to_string()), t0);
+
+        for (dev, ev) in [("", "ev-1"), ("   ", "ev-2"), ("ios-1", ""), ("ios-1", "  \t\n")] {
+            assert!(
+                core.apply_remote_delta(dev, ev, 50, 10, 5, t0, "2026-12-03")
+                    .is_none(),
+                "blank dev={:?} or event_id={:?} must be rejected",
+                dev,
+                ev
+            );
+        }
+        assert_eq!(core.wallet.coins, 300);
+        assert_eq!(core.wallet.lifetime_keys, 0);
+        assert_eq!(core.wallet.intimacy_xp, 0);
+        assert!(core.remote_seen_ids.is_empty());
+        assert!(core.remote_seen_set.is_empty());
+
+        for i in 0..1050 {
+            let applied = core.apply_remote_delta(
+                "ios-bound",
+                &format!("ev-{}", i),
+                1,
+                0,
+                0,
+                t0,
+                "2026-12-03",
+            );
+            assert!(applied.is_some(), "event ev-{} should apply", i);
+        }
+        assert_eq!(core.remote_seen_ids.len(), 512);
+        assert_eq!(core.remote_seen_set.len(), 512);
+
+        // Most recent event is still deduplicated; earliest event was evicted
+        assert!(core
+            .apply_remote_delta("ios-bound", "ev-1049", 1, 0, 0, t0, "2026-12-03")
+            .is_none());
+        assert!(core
+            .apply_remote_delta("ios-bound", "ev-0", 1, 0, 0, t0, "2026-12-03")
+            .is_some());
+        assert_eq!(core.remote_seen_ids.len(), 512);
+        assert_eq!(core.remote_seen_set.len(), 512);
     }
 }
