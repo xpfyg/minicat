@@ -421,6 +421,7 @@ pub fn start_global_hooks(app: AppHandle) {
                 }
                 RawHookMsg::MouseDown(btn) => {
                     LAST_INPUT_MS.store(now_mono_ms(), Ordering::Relaxed);
+                    crate::check_outside_click_close_menu(&app);
                     crate::economy::on_valid_input(&app, false);
                     let _ = app.emit(
                         "mini-input",
@@ -1469,13 +1470,6 @@ pub mod macos_hook {
             unsafe {
                 let ax_ok = AXIsProcessTrusted();
                 let listen_ok = CGPreflightListenEventAccess();
-                if !ax_ok && !listen_ok {
-                    TAP_PORT.store(std::ptr::null_mut(), Ordering::Release);
-                    TAP_HAS_KEYBOARD.store(false, Ordering::Release);
-                    HID_ACTIVE.store(false, Ordering::Release);
-                    std::thread::sleep(Duration::from_secs(2));
-                    continue;
-                }
 
                 SNAPSHOT_AX.store(ax_ok, Ordering::Release);
                 SNAPSHOT_LISTEN.store(listen_ok, Ordering::Release);
@@ -1483,28 +1477,32 @@ pub mod macos_hook {
 
                 let rl = CFRunLoopGetCurrent();
 
-                // Channel 1: CGEventTap (mouse + keyboard; prefers passive LISTEN_ONLY, falls back
-                // to pass-through DEFAULT tap if ListenEvent TCC is lagging behind Accessibility,
-                // or mouse-only tap if keyboard is exclusively served via IOHIDManager)
-                let mut tap_has_kb = true;
-                let mut tap = CGEventTapCreate(
-                    K_CG_SESSION_EVENT_TAP,
-                    K_CG_HEAD_INSERT_EVENT_TAP,
-                    K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
-                    full_mask,
-                    tap_callback,
-                    std::ptr::null_mut(),
-                );
-                if tap.is_null() {
-                    tap = CGEventTapCreate(
+                // Channel 1: CGEventTap (mouse + keyboard when TCC permissions are granted;
+                // falls back to passive mouse-only LISTEN_ONLY tap even before keyboard TCC is enabled)
+                let mut tap_has_kb = ax_ok || listen_ok;
+                let mut tap = if ax_ok || listen_ok {
+                    let mut t = CGEventTapCreate(
                         K_CG_SESSION_EVENT_TAP,
                         K_CG_HEAD_INSERT_EVENT_TAP,
-                        K_CG_EVENT_TAP_OPTION_DEFAULT,
+                        K_CG_EVENT_TAP_OPTION_LISTEN_ONLY,
                         full_mask,
                         tap_callback,
                         std::ptr::null_mut(),
                     );
-                }
+                    if t.is_null() {
+                        t = CGEventTapCreate(
+                            K_CG_SESSION_EVENT_TAP,
+                            K_CG_HEAD_INSERT_EVENT_TAP,
+                            K_CG_EVENT_TAP_OPTION_DEFAULT,
+                            full_mask,
+                            tap_callback,
+                            std::ptr::null_mut(),
+                        );
+                    }
+                    t
+                } else {
+                    std::ptr::null_mut()
+                };
                 if tap.is_null() {
                     tap_has_kb = false;
                     tap = CGEventTapCreate(
@@ -1515,6 +1513,13 @@ pub mod macos_hook {
                         tap_callback,
                         std::ptr::null_mut(),
                     );
+                }
+                if tap.is_null() && !ax_ok && !listen_ok {
+                    TAP_PORT.store(std::ptr::null_mut(), Ordering::Release);
+                    TAP_HAS_KEYBOARD.store(false, Ordering::Release);
+                    HID_ACTIVE.store(false, Ordering::Release);
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
                 }
 
                 let mut tap_src: CFRunLoopSourceRef = std::ptr::null_mut();

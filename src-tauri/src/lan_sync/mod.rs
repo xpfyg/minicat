@@ -132,7 +132,7 @@ impl LanSyncManager {
         });
         let storage = LanStoragePaths::from_app_data_dir(
             &config::app_data_dir(),
-            transfer::received_files_dir(),
+            transfer::resolve_received_files_dir(&settings.received_files_dir),
         );
         let core = LanServerCore::new(storage, settings.device_name.clone(), callbacks.clone());
         let _ = callbacks.core_ref.set(Arc::downgrade(&core));
@@ -223,6 +223,8 @@ impl LanSyncManager {
         let new_name = config::normalize_device_name(&settings.device_name);
         let name_changed = prev_name != new_name;
         self.core.set_device_name(new_name);
+        self.core
+            .set_received_dir(transfer::resolve_received_files_dir(&settings.received_files_dir));
 
         if !settings.lan_sync_enabled {
             self.stop_services();
@@ -423,12 +425,7 @@ pub async fn send_file_bytes_to_phone(request: tauri::ipc::Request<'_>) -> Resul
         .unwrap_or_else(|| "application/octet-stream".to_string());
 
     let bytes: Vec<u8> = match request.body() {
-        tauri::ipc::InvokeBody::Raw(b) => {
-            if b.len() as u64 > transfer::MAX_FILE_BYTES {
-                return Err("file_exceeds_100mib_limit".to_string());
-            }
-            b.to_vec()
-        }
+        tauri::ipc::InvokeBody::Raw(b) => b.to_vec(),
         tauri::ipc::InvokeBody::Json(_) => {
             return Err("expected_binary_ipc_body".to_string());
         }
@@ -515,10 +512,169 @@ pub fn push_clipboard_to_phone() -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceivedFilesDirInfo {
+    pub custom_dir: String,
+    pub resolved_dir: String,
+    pub default_dir: String,
+    pub is_default: bool,
+}
+
+fn build_received_files_dir_info(custom_raw: &str) -> ReceivedFilesDirInfo {
+    let custom_dir = config::normalize_received_files_dir(custom_raw);
+    let default_dir = transfer::default_received_files_dir();
+    let resolved_dir = transfer::resolve_received_files_dir(&custom_dir);
+    let is_default = custom_dir.is_empty();
+    ReceivedFilesDirInfo {
+        custom_dir,
+        resolved_dir: resolved_dir.to_string_lossy().to_string(),
+        default_dir: default_dir.to_string_lossy().to_string(),
+        is_default,
+    }
+}
+
+fn apply_received_files_dir(
+    app: &AppHandle,
+    state: &AppState,
+    raw_dir: String,
+) -> Result<ReceivedFilesDirInfo, String> {
+    let normalized = config::normalize_received_files_dir(&raw_dir);
+    if !normalized.is_empty() {
+        let p = PathBuf::from(&normalized);
+        std::fs::create_dir_all(&p)
+            .map_err(|e| format!("create_received_dir_failed: {}", e))?;
+    }
+    let updated_settings = {
+        let mut s = state.settings.lock().unwrap();
+        s.received_files_dir = normalized;
+        config::save_settings(&s);
+        s.clone()
+    };
+    on_settings_updated(app, &updated_settings);
+    let _ = app.emit("mini-settings", updated_settings.clone());
+    Ok(build_received_files_dir_info(
+        &updated_settings.received_files_dir,
+    ))
+}
+
 #[tauri::command]
-pub fn reveal_received_file(path: String) -> Result<(), String> {
+pub fn get_received_files_dir(state: tauri::State<'_, AppState>) -> Result<ReceivedFilesDirInfo, String> {
+    let custom = state.settings.lock().unwrap().received_files_dir.clone();
+    Ok(build_received_files_dir_info(&custom))
+}
+
+#[tauri::command]
+pub fn set_received_files_dir(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    dir: String,
+) -> Result<ReceivedFilesDirInfo, String> {
+    apply_received_files_dir(&app, &state, dir)
+}
+
+#[tauri::command]
+pub async fn pick_received_files_dir(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<ReceivedFilesDirInfo>, String> {
+    let picked = tokio::task::spawn_blocking(pick_folder_native)
+        .await
+        .map_err(|e| format!("pick_folder_task_failed: {}", e))??;
+    let Some(dir) = picked else {
+        return Ok(None);
+    };
+    let info = apply_received_files_dir(&app, &state, dir)?;
+    Ok(Some(info))
+}
+
+#[cfg(target_os = "macos")]
+fn pick_folder_native() -> Result<Option<String>, String> {
+    let output = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "POSIX path of (choose folder with prompt \"选择手机发来文件的保存位置\")",
+        ])
+        .output()
+        .map_err(|e| format!("osascript_failed: {}", e))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(chosen))
+    }
+}
+
+#[cfg(windows)]
+fn pick_folder_native() -> Result<Option<String>, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+$dlg.Description = '选择手机发来文件的保存位置'
+$dlg.ShowNewFolderButton = $true
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output $dlg.SelectedPath
+}
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("powershell_dialog_failed: {}", e))?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    let chosen = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if chosen.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(chosen))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn pick_folder_native() -> Result<Option<String>, String> {
+    let try_zenity = std::process::Command::new("zenity")
+        .args([
+            "--file-selection",
+            "--directory",
+            "--title=选择手机发来文件的保存位置",
+        ])
+        .output();
+    if let Ok(out) = try_zenity {
+        if out.status.success() {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if chosen.is_empty() { None } else { Some(chosen) });
+        }
+        return Ok(None);
+    }
+    let try_kdialog = std::process::Command::new("kdialog")
+        .args(["--getexistingdirectory"])
+        .output();
+    if let Ok(out) = try_kdialog {
+        if out.status.success() {
+            let chosen = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            return Ok(if chosen.is_empty() { None } else { Some(chosen) });
+        }
+        return Ok(None);
+    }
+    Err("no_native_folder_dialog_available".to_string())
+}
+
+#[tauri::command]
+pub fn reveal_received_file(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let custom_dir = state.settings.lock().unwrap().received_files_dir.clone();
     let p = PathBuf::from(&path);
-    if !p.exists() || !transfer::is_within_received_dir(&p) {
+    if !p.exists() || !transfer::is_allowed_reveal_path(&p, &custom_dir) {
         return Err("path_outside_received_dir".to_string());
     }
     #[cfg(target_os = "macos")]
@@ -546,8 +702,9 @@ pub fn reveal_received_file(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn open_received_folder() -> Result<String, String> {
-    let dir = transfer::received_files_dir();
+pub fn open_received_folder(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let custom_dir = state.settings.lock().unwrap().received_files_dir.clone();
+    let dir = transfer::resolve_received_files_dir(&custom_dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     {

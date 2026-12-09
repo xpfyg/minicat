@@ -274,6 +274,12 @@ export class MiniCatEngine {
   private juggleTimer = 0;
   private grooveTimer = 0;
   private giftTimer = 0;
+  private deliveryTimer = 0;
+  private readonly deliveryDuration = 5.2;
+  private deliveryFileName = '';
+  private incomingTransferTimer = 0;
+  private incomingTransferProgress = 0;
+  private incomingTransferName = '';
   private giftDuck = 0;
   private nextIdleActAt = 28;
 
@@ -415,7 +421,8 @@ export class MiniCatEngine {
       | 'box'
       | 'juggle'
       | 'groove'
-      | 'gift',
+      | 'gift'
+      | 'delivery',
   ): void {
     if (this.catBreed === 'dafeiyu' || this.privacyMode) return;
     this.strikePreviewTimer = 0;
@@ -427,6 +434,9 @@ export class MiniCatEngine {
     this.juggleTimer = 0;
     this.grooveTimer = 0;
     this.giftTimer = 0;
+    this.deliveryTimer = 0;
+    this.incomingTransferTimer = 0;
+    this.deliveryTimer = 0;
     this.leftPaw.mode = 'idle';
     this.rightPaw.mode = 'idle';
     switch (kind) {
@@ -458,6 +468,9 @@ export class MiniCatEngine {
         break;
       case 'gift':
         this.giftTimer = 4.2;
+        break;
+      case 'delivery':
+        this.onFileReceivedFromPhone('喵星速递.zip');
         break;
     }
   }
@@ -563,19 +576,40 @@ export class MiniCatEngine {
     this.spawnMoodGlyph('happy');
   }
 
+  public onFileIncomingProgress(fileName: string, progress: number): void {
+    this.incomingTransferTimer = 2.0;
+    this.incomingTransferProgress = Math.max(0, Math.min(1, progress));
+    this.incomingTransferName = fileName || '文件';
+    this.earTwitchLeft = Math.max(this.earTwitchLeft, 0.35);
+    this.earTwitchRight = Math.max(this.earTwitchRight, 0.35);
+  }
+
   public onFileReceivedFromPhone(fileName: string): void {
-    const head = this.spinePoint(0.08, 0);
-    const shortName = fileName.length > 16 ? `${fileName.slice(0, 14)}…` : fileName;
-    this.transferFx.push({
-      x: head.x,
-      y: head.y - 26,
-      age: 0,
-      text: `📥 收到 ${shortName}`,
-      color: '#c8f538',
-    });
-    this.earTwitchLeft = 0.9;
-    this.earTwitchRight = 0.9;
+    this.incomingTransferTimer = 0;
+    this.deliveryFileName = fileName || '新文件';
+    this.deliveryTimer = this.deliveryDuration;
+    this.isBlinking = false;
+    this.blinkProgress = 0;
+    this.sleepyAmount = 0;
+    this.annoyAmount = 0;
+    this.earTwitchLeft = 1.0;
+    this.earTwitchRight = 1.0;
     this.spawnMoodGlyph('happy');
+    this.spawnMoodGlyph('happy');
+  }
+
+  public getHeadAnchorCss(): { x: number; y: number } {
+    const vt = this.getViewTransform();
+    const cssW = Math.max(1, window.innerWidth);
+    const dpr = Math.max(1, this.canvas.width / cssW);
+    const head =
+      this.catBreed === 'dafeiyu'
+        ? { x: this.keyboardLayout === '108' ? 268 : 192, y: 112 }
+        : this.spinePoint(0.06, 0);
+    return {
+      x: (vt.ox + head.x * vt.s) / dpr,
+      y: (vt.oy + (head.y - 40) * vt.s) / dpr,
+    };
   }
 
   public onClipboardSynced(): void {
@@ -998,6 +1032,8 @@ export class MiniCatEngine {
       this.juggleTimer > 0 ||
       this.grooveTimer > 0 ||
       this.giftTimer > 0 ||
+      this.deliveryTimer > 0 ||
+      this.incomingTransferTimer > 0 ||
       this.leftPaw.mode !== 'idle' ||
       this.rightPaw.mode !== 'idle' ||
       this.leftPaw.smears.length > 0 ||
@@ -1170,12 +1206,20 @@ export class MiniCatEngine {
         : 0;
     const boxState = this.getBoxAnimState();
     const boxShiftX = boxState ? boxState.shiftX * shearCurve : 0;
+    const deliveryEg = this.deliveryDuration - this.deliveryTimer;
+    const deliverySwayX =
+      this.deliveryTimer > 0 && deliveryEg >= 0.55 && deliveryEg < 4.65
+        ? Math.sin((deliveryEg - 0.55) * 6.5) * 9.5
+        : this.incomingTransferTimer > 0 && this.deliveryTimer <= 0
+          ? Math.sin(this.elapsed * 5.5) * 3.5
+          : 0;
     const leanX =
       (this.spineLean * leanAmp +
         this.typingSway * 25 +
         this.strikeRock * 10 +
         grooveSwayX +
-        juggleSwayX) *
+        juggleSwayX +
+        deliverySwayX) *
         shearCurve +
       boxShiftX;
     // Gentle music sway when relaxed, tiny frustrated tremble when typing too long.
@@ -1201,6 +1245,16 @@ export class MiniCatEngine {
           ? -Math.abs(Math.sin((giftEg - 2.05) * 5.2)) * 3.2 * shearCurve
           : 0;
     const giftDuckY = this.giftDuck * 24 * shearCurve + giftSpringY;
+    const deliveryJumpY =
+      this.deliveryTimer > 0
+        ? deliveryEg < 0.55
+          ? -Math.sin((deliveryEg / 0.55) * Math.PI) * 14 * shearCurve
+          : deliveryEg < 4.65
+            ? -Math.abs(Math.sin((deliveryEg - 0.55) * 6.5)) * 5.2 * shearCurve
+            : 0
+        : this.incomingTransferTimer > 0
+          ? -3.5 * shearCurve
+          : 0;
     // Slight forward drop when leaning deeply to the mouse
     const leanDropY = Math.abs(this.spineLean) * 6 * shearCurve;
     return {
@@ -1214,7 +1268,8 @@ export class MiniCatEngine {
         boxDropY +
         grooveBobY +
         stretchLiftY +
-        giftDuckY,
+        giftDuckY +
+        deliveryJumpY,
     };
   }
 
@@ -2032,6 +2087,30 @@ export class MiniCatEngine {
           actY += 1.2;
           actTip += Math.sin(geg * 11) * 3.0;
         }
+      } else if (this.deliveryTimer > 0) {
+        const deg = this.deliveryDuration - this.deliveryTimer;
+        if (deg < 0.85) {
+          // Startled surprise "！" — both ears shoot upright with rapid double-twitch!
+          actRot -= 0.24 - Math.sin(deg * 26) * 0.12;
+          actY -= 4.8;
+          actTip += Math.sin(deg * 26 + sideSign) * 5.2;
+        } else if (deg < 3.1) {
+          // Ecstatic alternating happy ear-wiggles while hugging & stamping parcel!
+          const wig = Math.sin(deg * 15 + (sideSign === -1 ? 0 : Math.PI));
+          actRot += wig * 0.21;
+          actY -= 2.4;
+          actTip += wig * 5.2;
+        } else {
+          // Sweet happy ear flutter while admiring the signed parcel
+          actRot += 0.08 + Math.sin(deg * 9.5 + sideSign) * 0.10;
+          actY -= 1.0;
+          actTip += Math.sin(deg * 9.5) * 3.2;
+        }
+      } else if (this.incomingTransferTimer > 0) {
+        // Eager radar ears swiveling while parcel is on the way!
+        actRot -= 0.14 + Math.sin(this.elapsed * 12 + sideSign) * 0.13;
+        actY -= 2.8;
+        actTip += Math.sin(this.elapsed * 12) * 3.5;
       } else if (this.boxTimer > 0) {
         const beg = 6.4 - this.boxTimer;
         if (beg < 0.90) {
@@ -2676,6 +2755,43 @@ export class MiniCatEngine {
       ctx.restore();
     }
 
+    if (!this.privacyMode && this.incomingTransferTimer > 0 && this.deliveryTimer <= 0) {
+      const head =
+        this.catBreed === 'dafeiyu'
+          ? { x: this.keyboardLayout === '108' ? 268 : 192, y: 122 }
+          : this.spinePoint(0.08, 0);
+      const pct = Math.round(this.incomingTransferProgress * 100);
+      const shortName =
+        this.incomingTransferName.length > 10
+          ? `${this.incomingTransferName.slice(0, 9)}…`
+          : this.incomingTransferName;
+      const label = `📦 派送中 ${pct}% · ${shortName}`;
+      ctx.save();
+      ctx.font = '700 10.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+      const tw = ctx.measureText(label).width + 18;
+      const px = Math.max(tw / 2 + 4, Math.min(this.logicalW - tw / 2 - 4, head.x));
+      const py = Math.max(18, head.y - 34 + Math.sin(this.elapsed * 6) * 2.5);
+      ctx.fillStyle = 'rgba(20, 24, 34, 0.92)';
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 1.3;
+      this.roundRect(ctx, px - tw / 2, py - 11, tw, 22, 11);
+      ctx.fill();
+      ctx.stroke();
+      // Mini progress underline inside pill
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
+      this.roundRect(ctx, px - tw / 2 + 5, py + 7, (tw - 10) * this.incomingTransferProgress, 2.4, 1.2);
+      ctx.fill();
+      ctx.fillStyle = '#fde68a';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, px, py - 0.5);
+      ctx.restore();
+    }
+
+    if (!this.privacyMode && this.deliveryTimer > 0) {
+      this.drawExpressDeliveryParcel(ctx);
+    }
+
     if (!this.privacyMode) {
       for (const f of this.transferFx) {
         const a = f.age < 0.18 ? f.age / 0.18 : Math.max(0, 1 - (f.age - 0.85) / 0.95);
@@ -2699,6 +2815,189 @@ export class MiniCatEngine {
         ctx.restore();
       }
     }
+  }
+
+  private drawExpressDeliveryParcel(ctx: CanvasRenderingContext2D): void {
+    const eg = this.deliveryDuration - this.deliveryTimer;
+    const spChest =
+      this.catBreed === 'dafeiyu'
+        ? { x: this.keyboardLayout === '108' ? 268 : 192, y: 202 }
+        : this.spinePoint(0.7, 0);
+    const spHead =
+      this.catBreed === 'dafeiyu'
+        ? { x: this.keyboardLayout === '108' ? 268 : 192, y: 120 }
+        : this.spinePoint(0.08, 0);
+
+    let boxYOffset = 0;
+    let scaleX = 1;
+    let scaleY = 1;
+    let alpha = 1;
+    const tilt = Math.sin(eg * 5.2) * 0.04;
+
+    if (eg < 0.55) {
+      const t = eg / 0.55;
+      const easeOut = 1 - Math.pow(1 - t, 3);
+      const bounce = Math.sin(t * Math.PI * 2.2) * (1 - t) * 14;
+      boxYOffset = -(1 - easeOut) * 68 - Math.abs(bounce) * 0.5;
+      scaleX = 0.72 + 0.28 * easeOut + (t > 0.65 ? Math.sin((t - 0.65) * 9) * 0.08 : 0);
+      scaleY = 0.72 + 0.28 * easeOut - (t > 0.65 ? Math.sin((t - 0.65) * 9) * 0.07 : 0);
+      alpha = Math.min(1, t * 2.5);
+    } else if (eg > this.deliveryDuration - 0.65) {
+      const t = (eg - (this.deliveryDuration - 0.65)) / 0.65;
+      boxYOffset = -t * 18;
+      scaleX = 1 - t * 0.35;
+      scaleY = 1 - t * 0.35;
+      alpha = Math.max(0, 1 - t);
+    } else {
+      boxYOffset = Math.sin(eg * 6.5) * 2.4;
+    }
+
+    // Cute yellow courier visor perched on cat's head during delivery reception
+    if (this.catBreed !== 'dafeiyu' && alpha > 0.05) {
+      // Comic surprise pop rays ("！") bursting above head right as parcel arrives!
+      if (eg < 0.78) {
+        const popT = eg / 0.78;
+        const popAlpha = (popT < 0.22 ? popT / 0.22 : Math.max(0, 1 - (popT - 0.35) / 0.65)) * alpha;
+        if (popAlpha > 0.02) {
+          ctx.save();
+          ctx.globalAlpha = popAlpha;
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2.4;
+          ctx.lineCap = 'round';
+          const rayAngles = [-Math.PI * 0.76, -Math.PI * 0.5, -Math.PI * 0.24];
+          for (const ang of rayAngles) {
+            const r0 = 24 + popT * 6;
+            const r1 = 34 + popT * 11;
+            ctx.beginPath();
+            ctx.moveTo(spHead.x + Math.cos(ang) * r0, spHead.y - 12 + Math.sin(ang) * r0);
+            ctx.lineTo(spHead.x + Math.cos(ang) * r1, spHead.y - 12 + Math.sin(ang) * r1);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(spHead.x, spHead.y - 16);
+      ctx.rotate(tilt * 0.6);
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(0, 2, 16, Math.PI, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f59e0b';
+      ctx.beginPath();
+      ctx.ellipse(2, 2.5, 19, 4.5, -0.06, 0, Math.PI);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#fffbeb';
+      ctx.beginPath();
+      ctx.arc(0, -4.5, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Parcel box held in front of chest
+    const bx = spChest.x;
+    const by = spChest.y + 18 + boxYOffset;
+    const bw = 54;
+    const bh = 38;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.translate(bx, by);
+    ctx.rotate(tilt);
+    ctx.scale(scaleX, scaleY);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+    ctx.beginPath();
+    ctx.ellipse(0, bh / 2 + 3, bw * 0.48, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const boxGrad = ctx.createLinearGradient(-bw / 2, -bh / 2, bw / 2, bh / 2);
+    boxGrad.addColorStop(0, '#eab676');
+    boxGrad.addColorStop(0.55, '#d69752');
+    boxGrad.addColorStop(1, '#b87634');
+    ctx.fillStyle = boxGrad;
+    ctx.strokeStyle = '#6b3e17';
+    ctx.lineWidth = 1.8;
+    this.roundRect(ctx, -bw / 2, -bh / 2, bw, bh, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#8b5220';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-bw / 2 + 1, -bh / 2 + 10);
+    ctx.lineTo(bw / 2 - 1, -bh / 2 + 10);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fde68a';
+    ctx.strokeStyle = '#a16207';
+    ctx.lineWidth = 1.0;
+    ctx.fillRect(-6, -bh / 2 + 0.8, 12, 16);
+    ctx.strokeRect(-6, -bh / 2 + 0.8, 12, 16);
+
+    ctx.fillStyle = '#fffbeb';
+    ctx.strokeStyle = '#b45309';
+    ctx.lineWidth = 0.9;
+    this.roundRect(ctx, -bw / 2 + 5, -bh / 2 + 14, 21, 16, 2.5);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#78350f';
+    ctx.fillRect(-bw / 2 + 8, -bh / 2 + 17.5, 11, 2);
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect(-bw / 2 + 8, -bh / 2 + 21.5, 15, 1.4);
+    ctx.fillRect(-bw / 2 + 8, -bh / 2 + 24.5, 12, 1.4);
+    ctx.fillRect(-bw / 2 + 8, -bh / 2 + 27, 9, 1.4);
+
+    if (eg >= 0.85) {
+      const st = Math.min(1, (eg - 0.85) / 0.22);
+      const stampScale = 1 + (1 - st) * 0.85;
+      ctx.save();
+      ctx.translate(10, 4);
+      ctx.rotate(-0.22);
+      ctx.scale(stampScale, stampScale);
+      ctx.globalAlpha = alpha * Math.min(1, st * 1.4);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+      ctx.strokeStyle = '#dc2626';
+      ctx.lineWidth = 1.6;
+      this.roundRect(ctx, -18, -8.5, 36, 17, 3);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#dc2626';
+      ctx.font = '900 8.5px "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('已签收 ✓', 0, 0.5);
+      ctx.restore();
+
+      if (eg < 2.4) {
+        const sparkT = (eg - 0.85) / 1.55;
+        const sparkAlpha = alpha * (1 - sparkT);
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, sparkAlpha);
+        ctx.fillStyle = '#fde047';
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2 + 0.35;
+          const dist = 22 + sparkT * 24;
+          const sx = Math.cos(ang) * dist;
+          const sy = Math.sin(ang) * dist * 0.72 - 4;
+          const r = 2.8 * (1 - sparkT * 0.5);
+          ctx.beginPath();
+          ctx.arc(sx, sy, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
   }
 
   // ---- Flying critter cursor toy ----
@@ -3021,6 +3320,8 @@ export class MiniCatEngine {
     this.juggleTimer = Math.max(0, this.juggleTimer - dt);
     this.grooveTimer = Math.max(0, this.grooveTimer - dt);
     this.giftTimer = Math.max(0, this.giftTimer - dt);
+    this.deliveryTimer = Math.max(0, this.deliveryTimer - dt);
+    this.incomingTransferTimer = Math.max(0, this.incomingTransferTimer - dt);
 
     // Cancel calm behaviors immediately when typing resumes (unless on strike!)
     if (!this.isStriking() && keyIdleMs < 400) {
@@ -3079,7 +3380,8 @@ export class MiniCatEngine {
       this.boxTimer > 0 ||
       this.juggleTimer > 0 ||
       this.grooveTimer > 0 ||
-      this.giftTimer > 0;
+      this.giftTimer > 0 ||
+      this.deliveryTimer > 0;
 
     if (!this.privacyMode && this.catBreed !== 'dafeiyu' && !anySpecialActive) {
       if (this.intimacyLevel >= 2 && this.elapsed >= this.nextWinkAt) {
@@ -3415,6 +3717,13 @@ export class MiniCatEngine {
     const juggleActive = canCustomAct && this.juggleTimer > 0;
     const grooveActive = canCustomAct && this.grooveTimer > 0;
     const giftNudgeActive = canCustomAct && this.giftTimer > 0 && 4.2 - this.giftTimer >= 0.65;
+    const deliveryElapsed = this.deliveryDuration - this.deliveryTimer;
+    const deliveryActive =
+      !this.privacyMode &&
+      this.catBreed !== 'dafeiyu' &&
+      this.deliveryTimer > 0 &&
+      deliveryElapsed >= 0.35 &&
+      deliveryElapsed < this.deliveryDuration - 0.55;
 
     if (this.isStriking()) {
       paw.mode = 'idle';
@@ -3544,6 +3853,15 @@ export class MiniCatEngine {
           y: spChest.y + 9 + offerBob,
         };
       }
+    } else if (deliveryActive) {
+      // Both paws reach forward to hug/cradle the express parcel box in front of the chest!
+      const spChest = this.spinePoint(0.68, 0);
+      const sign = paw.side === 'left' ? -1 : 1;
+      const hugBob = Math.sin(deliveryElapsed * 6.5) * 2.4;
+      paw.target = {
+        x: spChest.x + sign * 25,
+        y: spChest.y + 15 + hugBob,
+      };
     }
 
     const customPawActive =
@@ -3553,7 +3871,8 @@ export class MiniCatEngine {
       boxActive ||
       juggleActive ||
       grooveActive ||
-      giftNudgeActive;
+      giftNudgeActive ||
+      deliveryActive;
     const wantIdle = paw.mode === 'idle' && !customPawActive ? 1 : 0;
     const wantCurl = paw.mode === 'curled' && !customPawActive ? 1 : 0;
     const blendRate = 1 - Math.exp(-20 * dt);
@@ -3617,6 +3936,7 @@ export class MiniCatEngine {
       this.drawRewardPopups(ctx);
       this.drawTrashLayer(ctx, false);
       this.drawTrashLayer(ctx, true);
+      this.drawLanTransferEffects(ctx);
       this.drawCritterLayer(ctx);
       ctx.restore();
       return;
@@ -3826,6 +4146,30 @@ export class MiniCatEngine {
         actMidY -= 22 * env;
         actEndX += fastWag * 22 * env - 14 * env;
         actEndY += (Math.cos(geg * 16) * 8 - 32) * env;
+      } else if (this.deliveryTimer > 0) {
+        const deg = this.deliveryDuration - this.deliveryTimer;
+        if (deg < 0.75) {
+          // Surprise exclamation-mark tail pop with electric tip vibration!
+          const quiv = Math.sin(deg * 38) * 9;
+          actMidX -= 10;
+          actMidY -= 30;
+          actEndX += quiv - 16;
+          actEndY -= 44;
+        } else {
+          // Big energetic joyful wagging tail while hugging & signing the parcel!
+          const env = deg > 4.65 ? Math.max(0, (this.deliveryDuration - deg) / 0.55) : 1;
+          const wag = Math.sin(deg * 15.5);
+          const wagLag = Math.sin(deg * 15.5 - 0.6);
+          actMidX += wagLag * 16 * env - 4 * env;
+          actMidY -= 24 * env;
+          actEndX += wag * 32 * env - 8 * env;
+          actEndY += (Math.cos(deg * 31) * 10 - 34) * env;
+        }
+      } else if (this.incomingTransferTimer > 0) {
+        // High curious "?" tail hook with brisk tip twitch while parcel is arriving
+        actMidY -= 18;
+        actEndX += Math.sin(t * 18) * 10 - 12;
+        actEndY -= 26;
       } else if (this.boxTimer > 0) {
         const beg = 6.4 - this.boxTimer;
         if (beg < 0.90) {
@@ -4479,15 +4823,45 @@ export class MiniCatEngine {
         continue;
       }
 
+      const deliveryDeg = this.deliveryDuration - this.deliveryTimer;
+      const isDeliveryHappyArch =
+        this.deliveryTimer > 0 && !this.privacyMode && deliveryDeg >= 1.35 && deliveryDeg < 3.35;
+      if (isDeliveryHappyArch) {
+        ctx.strokeStyle = isRagdoll ? '#212533' : '#d4f044';
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-12.5, 2.2);
+        ctx.quadraticCurveTo(0, -10.5, 12.5, 2.2);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      const isDeliverySurprise =
+        this.deliveryTimer > 0 && !this.privacyMode && deliveryDeg < 1.35;
+      const isDeliverySparkle =
+        this.deliveryTimer > 0 && !this.privacyMode && deliveryDeg >= 3.35;
+      const deliveryWideBonus = isDeliverySurprise
+        ? 1.26
+        : isDeliverySparkle
+          ? 1.14
+          : this.incomingTransferTimer > 0 && !this.privacyMode
+            ? 1.16
+            : 1;
+      const effectiveClosedness =
+        this.deliveryTimer > 0 && !this.privacyMode ? 0 : closedness;
+
       const boxBeg = 6.4 - this.boxTimer;
       const boxWideBonus =
         this.boxTimer > 0 && ((boxBeg < 0.90) || (boxBeg >= 2.65 && boxBeg < 5.05)) ? 1.14 : 1;
       const openRy =
-        Math.max(1.2, ry * (1 - closedness)) *
+        Math.max(1.2, ry * (1 - effectiveClosedness)) *
         (1 - this.relaxAmount * 0.16) *
         (1 - this.annoyAmount * 0.3) *
         (this.groomTimer > 0 ? 0.55 : 1) *
         boxWideBonus *
+        deliveryWideBonus *
         (1 + this.curiousAmount * 0.18);
       const curiousTilt = (idx === 0 ? -0.1 : 0.1) * (0.25 + this.typingHunch * 0.75);
       ctx.rotate(curiousTilt);
@@ -4512,17 +4886,43 @@ export class MiniCatEngine {
 
       if (openRy > 3.2) {
         // Expressive pupil hugging lower rim when looking down at keyboard!
-        const px = this.eyeLookX * (1 + this.curiousAmount * 0.35);
-        const py = this.eyeLookY * (1 + this.curiousAmount * 0.35);
-        const pupilRx = 6.2 * (1 + this.critterHunt * 0.38);
-        const pupilRy = 8.8 * (1 + this.critterHunt * 0.22);
+        let px = this.eyeLookX * (1 + this.curiousAmount * 0.35);
+        let py = this.eyeLookY * (1 + this.curiousAmount * 0.35);
+        if (isDeliverySurprise) {
+          // Track the dropping express parcel from above down to chest!
+          const dropTrack = Math.min(1, deliveryDeg / 0.55);
+          px = 0;
+          py = -3.4 + dropTrack * 5.6;
+        } else if (isDeliverySparkle) {
+          px = Math.sin(deliveryDeg * 5) * 1.4;
+          py = 2.0;
+        }
+        const pupilBoost = isDeliverySurprise ? 1.28 : isDeliverySparkle ? 1.12 : 1;
+        const pupilRx = 6.2 * (1 + this.critterHunt * 0.38) * pupilBoost;
+        const pupilRy = 8.8 * (1 + this.critterHunt * 0.22) * pupilBoost;
 
         ctx.fillStyle = isRagdoll ? '#101624' : '#0e0e10';
         ctx.beginPath();
         ctx.ellipse(px, py, pupilRx, pupilRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        if (isRagdoll) {
+        if (isDeliverySurprise || isDeliverySparkle) {
+          // Starry surprised eyes ("✨_✨") with twinkling golden-white 4-point star catchlights!
+          const starPulse = 0.85 + 0.25 * Math.sin(this.elapsed * 18 + idx * 1.2);
+          this.drawFourPointSparkle(
+            ctx,
+            px - 2.6,
+            py - 2.8,
+            4.2 * starPulse,
+            '#ffffff',
+            0.96,
+            '#fde047',
+          );
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(px + 3.0, py + 2.8, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (isRagdoll) {
           // Crisp glossy twin starlight catchlights for dreamy Ragdoll doll eyes!
           ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
           ctx.beginPath();
@@ -6239,15 +6639,54 @@ export class MiniCatEngine {
         continue;
       }
 
+      const deliveryDeg = this.deliveryDuration - this.deliveryTimer;
+      const isDeliveryHappyArch =
+        this.deliveryTimer > 0 && !this.privacyMode && deliveryDeg >= 1.35 && deliveryDeg < 3.35;
+      if (isDeliveryHappyArch) {
+        if (s.squintGlowColor) {
+          ctx.strokeStyle = s.squintGlowColor;
+          ctx.lineWidth = 4.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(-12.5, 2.2);
+          ctx.quadraticCurveTo(0, -10.5, 12.5, 2.2);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = s.squintColor;
+        ctx.lineWidth = 3.2;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-12.5, 2.2);
+        ctx.quadraticCurveTo(0, -10.5, 12.5, 2.2);
+        ctx.stroke();
+        ctx.restore();
+        continue;
+      }
+
+      const isDeliverySurprise =
+        this.deliveryTimer > 0 && !this.privacyMode && deliveryDeg < 1.35;
+      const isDeliverySparkle =
+        this.deliveryTimer > 0 && !this.privacyMode && deliveryDeg >= 3.35;
+      const deliveryWideBonus = isDeliverySurprise
+        ? 1.26
+        : isDeliverySparkle
+          ? 1.14
+          : this.incomingTransferTimer > 0 && !this.privacyMode
+            ? 1.16
+            : 1;
+      const effectiveClosedness =
+        this.deliveryTimer > 0 && !this.privacyMode ? 0 : closedness;
+
       const boxBeg = 6.4 - this.boxTimer;
       const boxWideBonus =
         this.boxTimer > 0 && ((boxBeg < 0.90) || (boxBeg >= 2.65 && boxBeg < 5.05)) ? 1.14 : 1;
       const openRy =
-        Math.max(1.2, ry * (1 - closedness)) *
+        Math.max(1.2, ry * (1 - effectiveClosedness)) *
         (1 - this.relaxAmount * 0.16) *
         (1 - this.annoyAmount * 0.3) *
         (this.groomTimer > 0 ? 0.55 : 1) *
         boxWideBonus *
+        deliveryWideBonus *
         (1 + this.curiousAmount * 0.18);
       const curiousTilt = (idx === 0 ? -0.1 : 0.1) * (0.25 + this.typingHunch * 0.75);
       ctx.rotate(curiousTilt);
@@ -6263,14 +6702,46 @@ export class MiniCatEngine {
       ctx.save();
       ctx.clip();
       if (openRy > 3.2) {
-        const px = this.eyeLookX * (1 + this.curiousAmount * 0.35);
-        const py = this.eyeLookY * (1 + this.curiousAmount * 0.35);
+        let px = this.eyeLookX * (1 + this.curiousAmount * 0.35);
+        let py = this.eyeLookY * (1 + this.curiousAmount * 0.35);
+        if (isDeliverySurprise) {
+          const dropTrack = Math.min(1, deliveryDeg / 0.55);
+          px = 0;
+          py = -3.4 + dropTrack * 5.6;
+        } else if (isDeliverySparkle) {
+          px = Math.sin(deliveryDeg * 5) * 1.4;
+          py = 2.0;
+        }
+        const pupilBoost = isDeliverySurprise ? 1.28 : isDeliverySparkle ? 1.12 : 1;
         ctx.fillStyle = s.pupilColor;
         ctx.beginPath();
-        ctx.ellipse(px, py, 6.2 * (1 + this.critterHunt * 0.38), 8.8 * (1 + this.critterHunt * 0.22), 0, 0, Math.PI * 2);
+        ctx.ellipse(
+          px,
+          py,
+          6.2 * (1 + this.critterHunt * 0.38) * pupilBoost,
+          8.8 * (1 + this.critterHunt * 0.22) * pupilBoost,
+          0,
+          0,
+          Math.PI * 2,
+        );
         ctx.fill();
 
-        if (s.eyeCatchlight) {
+        if (isDeliverySurprise || isDeliverySparkle) {
+          const starPulse = 0.85 + 0.25 * Math.sin(this.elapsed * 18 + idx * 1.2);
+          this.drawFourPointSparkle(
+            ctx,
+            px - 2.6,
+            py - 2.8,
+            4.2 * starPulse,
+            '#ffffff',
+            0.96,
+            '#fde047',
+          );
+          ctx.fillStyle = '#fef08a';
+          ctx.beginPath();
+          ctx.arc(px + 3.0, py + 2.8, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (s.eyeCatchlight) {
           ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
           ctx.beginPath();
           ctx.arc(px - 3.6, py - 4.0, 2.5, 0, Math.PI * 2);
@@ -7910,6 +8381,42 @@ export class MiniCatEngine {
       ctx.restore();
     } else if (this.giftTimer > 0) {
       this.drawMouthGift(ctx, wShift);
+    } else if (this.deliveryTimer > 0) {
+      const deg = this.deliveryDuration - this.deliveryTimer;
+      const env = deg > this.deliveryDuration - 0.55 ? Math.max(0, (this.deliveryDuration - deg) / 0.55) : 1;
+      ctx.save();
+      ctx.globalAlpha = env;
+      // Warm excited rosy blush cheeks
+      ctx.fillStyle = 'rgba(251, 113, 133, 0.48)';
+      ctx.beginPath();
+      ctx.ellipse(wShift - 29, 13, 8.6, 4.6, -0.08, 0, Math.PI * 2);
+      ctx.ellipse(wShift + 29, 13, 8.6, 4.6, 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      if (deg < 1.35) {
+        // Surprised "哇！" gasping round pink mouth
+        const gasp = 0.85 + 0.2 * Math.sin(deg * 14);
+        ctx.fillStyle = '#f43f5e';
+        ctx.strokeStyle = '#881337';
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.ellipse(wShift, 19.0, 3.0 * gasp, 3.7 * gasp, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        // Beaming happy open smile ("ω" + joyful pink mouth)
+        ctx.fillStyle = '#fb7185';
+        ctx.strokeStyle = '#881337';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(wShift - 5.4, 16.8);
+        ctx.quadraticCurveTo(wShift, 15.8, wShift + 5.4, 16.8);
+        ctx.quadraticCurveTo(wShift + 3.2, 23.4, wShift, 23.8);
+        ctx.quadraticCurveTo(wShift - 3.2, 23.4, wShift - 5.4, 16.8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
     }
 
     // Cool neon-rimmed sunglasses during groove mode!
@@ -11200,6 +11707,8 @@ export class MiniCatEngine {
     this.juggleTimer = 0;
     this.grooveTimer = 0;
     this.giftTimer = 0;
+    this.deliveryTimer = 0;
+    this.incomingTransferTimer = 0;
     this.giftDuck = 0;
     this.strikePreviewTimer = 0;
     this.posterStrikeOverride = null;
@@ -11326,6 +11835,8 @@ export class MiniCatEngine {
     this.juggleTimer = 0;
     this.grooveTimer = 0;
     this.giftTimer = 0;
+    this.deliveryTimer = 0;
+    this.incomingTransferTimer = 0;
     this.giftDuck = 0;
     this.strikePreviewTimer = 0;
     this.posterStrikeOverride = null;

@@ -84,7 +84,8 @@ export type CatBehaviorKey =
   | 'box'
   | 'juggle'
   | 'groove'
-  | 'gift';
+  | 'gift'
+  | 'delivery';
 
 export type ShopItemCategory =
   | 'skin'
@@ -169,6 +170,16 @@ export const FREE_CRITTER_OPTIONS: FreeCritterOption[] = [
 ];
 
 export const IMPLICIT_CAT_ACTIONS: ImplicitActionMeta[] = [
+  {
+    id: 'act-delivery',
+    behaviorKey: 'delivery',
+    name: '签收快递包裹',
+    tag: '跨端动作',
+    rarity: 'free',
+    requiredLevel: 1,
+    description: '手机发来文件时戴上快递小帽，双手抱住喵星速递包裹并啪嗒盖上「已签收」红章。',
+    accent: '#fbbf24',
+  },
   {
     id: 'act-strike',
     behaviorKey: 'strike',

@@ -79,6 +79,14 @@ export interface AppSettings {
   lanSyncEnabled: boolean;
   lanSyncPort: number;
   deviceName: string;
+  receivedFilesDir?: string;
+}
+
+export interface ReceivedFilesDirInfo {
+  customDir: string;
+  resolvedDir: string;
+  defaultDir: string;
+  isDefault: boolean;
 }
 
 function isValid32ByteBase64(raw: unknown): raw is string {
@@ -202,6 +210,11 @@ export function normalizeLanAppSettings(partial: Partial<AppSettings>): AppSetti
   const lanSyncPort =
     Number.isInteger(rawPort) && rawPort >= 0 && rawPort <= 65535 ? rawPort : 0;
 
+  const rawDir =
+    typeof partial.receivedFilesDir === 'string'
+      ? partial.receivedFilesDir.replace(/[\x00-\x1f\x7f]/g, '').trim()
+      : '';
+
   return {
     x: partial.x ?? null,
     y: partial.y ?? null,
@@ -232,6 +245,7 @@ export function normalizeLanAppSettings(partial: Partial<AppSettings>): AppSetti
     lanSyncEnabled: Boolean(partial.lanSyncEnabled ?? false),
     lanSyncPort,
     deviceName,
+    receivedFilesDir: rawDir,
   };
 }
 

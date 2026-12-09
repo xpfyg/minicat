@@ -93,6 +93,8 @@ pub struct AppSettings {
     pub lan_sync_port: u16,
     #[serde(default = "default_device_name")]
     pub device_name: String,
+    #[serde(default)]
+    pub received_files_dir: String,
 }
 
 pub fn default_desk_theme() -> String {
@@ -155,6 +157,11 @@ pub fn normalize_device_name(raw: &str) -> String {
     } else {
         trimmed
     }
+}
+
+pub fn normalize_received_files_dir(raw: &str) -> String {
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).collect();
+    cleaned.trim().to_string()
 }
 
 pub fn normalize_equipped_accessory(raw: &str) -> String {
@@ -253,6 +260,7 @@ impl Default for AppSettings {
             lan_sync_enabled: default_lan_sync_enabled(),
             lan_sync_port: default_lan_sync_port(),
             device_name: normalize_device_name(&default_device_name()),
+            received_files_dir: String::new(),
         }
     }
 }
@@ -291,6 +299,7 @@ pub fn parse_settings_json(content: &str) -> Option<AppSettings> {
     if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(content) {
         parsed.scale = parsed.scale.clamp(0.20, 1.50);
         parsed.device_name = normalize_device_name(&parsed.device_name);
+        parsed.received_files_dir = normalize_received_files_dir(&parsed.received_files_dir);
         return Some(parsed);
     }
     None
@@ -591,5 +600,25 @@ mod tests {
         let parsed_blank = parse_settings_json(blank_raw).expect("blank deviceName should parse");
         assert!((parsed_blank.scale - 0.20).abs() < 1e-9);
         assert!(!parsed_blank.device_name.trim().is_empty());
+        assert_eq!(parsed_blank.received_files_dir, "");
+    }
+
+    #[test]
+    fn received_files_dir_normalizes_and_round_trips() {
+        let raw = r#"{
+            "x": null,
+            "y": null,
+            "scale": 1.0,
+            "alwaysOnTop": true,
+            "clickThroughLocked": false,
+            "showKeyBubbles": true,
+            "soundEnabled": true,
+            "autostart": false,
+            "receivedFilesDir": "  /tmp/MiniCatDrops\n\t "
+        }"#;
+        let parsed = parse_settings_json(raw).expect("settings with receivedFilesDir should parse");
+        assert_eq!(parsed.received_files_dir, "/tmp/MiniCatDrops");
+        let serialized = serde_json::to_string(&parsed).unwrap();
+        assert!(serialized.contains("\"receivedFilesDir\":\"/tmp/MiniCatDrops\""));
     }
 }

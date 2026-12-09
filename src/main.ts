@@ -16,6 +16,7 @@ import {
   type AppSettings,
   type CatMood,
   type LanSyncStatus,
+  type ReceivedFilesDirInfo,
 } from './lanLinkage';
 
 interface FileDragInfo {
@@ -60,7 +61,7 @@ interface UpdateProgressEvent {
   info: UpdateInfo | null;
 }
 
-let appVersion = '5.1.3';
+let appVersion = '5.2.1';
 let latestUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let dismissedVersion: string | null = null;
@@ -137,7 +138,102 @@ const updateToastTextEl = document.getElementById('update-toast-text') as HTMLSp
 const btnToastInstallEl = document.getElementById('btn-toast-install') as HTMLButtonElement;
 const btnToastOpenEl = document.getElementById('btn-toast-open') as HTMLButtonElement;
 const btnToastCloseEl = document.getElementById('btn-toast-close') as HTMLButtonElement;
+const deliveryBubbleEl = document.getElementById('delivery-bubble') as HTMLDivElement | null;
+const deliveryBubbleTitleEl = document.getElementById('delivery-bubble-title') as HTMLDivElement | null;
+const deliveryBubbleNameEl = document.getElementById('delivery-bubble-name') as HTMLDivElement | null;
+const deliveryBubbleCloseEl = document.getElementById('delivery-bubble-close') as HTMLButtonElement | null;
 const engine = new MiniCatEngine(canvas);
+
+let lastReceivedFilePath = '';
+let receivedBatchCount = 0;
+let deliveryBubbleHideTimer: number | null = null;
+let deliveryBubbleHovered = false;
+
+function syncDeliveryBubbleHitRect(): void {
+  if (!deliveryBubbleEl || deliveryBubbleEl.classList.contains('hidden')) {
+    void invoke('set_delivery_bubble_rect', { rect: null }).catch(() => {});
+    syncWin7OverlayFn?.(false);
+    return;
+  }
+  const r = deliveryBubbleEl.getBoundingClientRect();
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  if (r.width <= 2 || r.height <= 2) {
+    void invoke('set_delivery_bubble_rect', { rect: null }).catch(() => {});
+    return;
+  }
+  const pad = 4;
+  const rect: [number, number, number, number] = [
+    Math.max(0, (r.left - pad) / w),
+    Math.max(0, (r.top - pad) / h),
+    Math.min(1, (r.right + pad) / w),
+    Math.min(1, (r.bottom + pad + 8) / h),
+  ];
+  void invoke('set_delivery_bubble_rect', { rect }).catch(() => {});
+  syncWin7OverlayFn?.(false);
+}
+
+function positionDeliveryBubble(): void {
+  if (!deliveryBubbleEl || deliveryBubbleEl.classList.contains('hidden')) return;
+  const anchor = engine.getHeadAnchorCss();
+  const halfW = Math.max(96, deliveryBubbleEl.offsetWidth / 2 || 110);
+  const bubbleH = Math.max(66, deliveryBubbleEl.offsetHeight || 72);
+  const clampedX = Math.max(halfW + 8, Math.min(window.innerWidth - halfW - 8, anchor.x));
+  const clampedY = Math.max(bubbleH + 10, Math.min(window.innerHeight - 16, anchor.y - 6));
+  deliveryBubbleEl.style.left = `${clampedX}px`;
+  deliveryBubbleEl.style.top = `${clampedY}px`;
+  syncDeliveryBubbleHitRect();
+}
+
+function hideDeliveryBubble(): void {
+  if (deliveryBubbleHideTimer !== null) {
+    window.clearTimeout(deliveryBubbleHideTimer);
+    deliveryBubbleHideTimer = null;
+  }
+  receivedBatchCount = 0;
+  if (deliveryBubbleEl && !deliveryBubbleEl.classList.contains('hidden')) {
+    deliveryBubbleEl.classList.add('hidden');
+  }
+  syncDeliveryBubbleHitRect();
+}
+
+function scheduleDeliveryBubbleAutoHide(): void {
+  if (deliveryBubbleHideTimer !== null) {
+    window.clearTimeout(deliveryBubbleHideTimer);
+    deliveryBubbleHideTimer = null;
+  }
+  deliveryBubbleHideTimer = window.setTimeout(() => {
+    if (deliveryBubbleHovered) {
+      scheduleDeliveryBubbleAutoHide();
+      return;
+    }
+    hideDeliveryBubble();
+  }, 18000);
+}
+
+function showDeliveryBubble(fileName: string, savedPath: string): void {
+  if (!deliveryBubbleEl) return;
+  const alreadyVisible = !deliveryBubbleEl.classList.contains('hidden');
+  receivedBatchCount = alreadyVisible ? receivedBatchCount + 1 : 1;
+  lastReceivedFilePath = savedPath;
+
+  if (deliveryBubbleTitleEl) {
+    deliveryBubbleTitleEl.textContent =
+      receivedBatchCount > 1
+        ? `收到 ${receivedBatchCount} 个快递文件啦！`
+        : '有快递文件到啦！';
+  }
+  if (deliveryBubbleNameEl) {
+    deliveryBubbleNameEl.textContent =
+      receivedBatchCount > 1 ? `${fileName} 等 ${receivedBatchCount} 个文件` : fileName;
+    deliveryBubbleNameEl.title = fileName;
+  }
+  deliveryBubbleEl.classList.remove('hidden');
+  requestAnimationFrame(() => {
+    positionDeliveryBubble();
+  });
+  scheduleDeliveryBubbleAutoHide();
+}
 
 function updateScaleSliderVisual(scaleVal: number): void {
   const pctNum = Math.round(Math.max(20, Math.min(150, scaleVal * 100)));
@@ -176,6 +272,35 @@ function syncMenuUI(): void {
       connectedPeerCount: lanStatus.connectedPeerCount,
     });
     lanHintEl.classList.toggle('copied', isLanConnected());
+  }
+
+  const linkageBannerEl = document.getElementById('menu-linkage-banner');
+  const linkageSubEl = document.getElementById('menu-linkage-sub');
+  const linkageCtaEl = document.getElementById('menu-linkage-cta');
+  if (linkageBannerEl) {
+    const lanOn = Boolean(settings.lanSyncEnabled);
+    const connected = isLanConnected();
+    linkageBannerEl.classList.toggle('enabled', lanOn && !connected);
+    linkageBannerEl.classList.toggle('connected', connected);
+    if (linkageSubEl) {
+      if (connected) {
+        linkageSubEl.textContent = `已连接 ${lanStatus.connectedPeerCount} 台手机 · 快递秒传中`;
+      } else if (lanOn) {
+        linkageSubEl.textContent = '局域网已开启 · 点击扫码配对';
+      } else {
+        linkageSubEl.textContent = '扫码配对 · 快传文件 / 剪贴板';
+      }
+    }
+    if (linkageCtaEl) {
+      linkageCtaEl.textContent = connected ? '已连接' : lanOn ? '配对码 ›' : '去连接 ›';
+    }
+  }
+
+  const saveDirHintEl = document.getElementById('save-dir-hint');
+  if (saveDirHintEl) {
+    const hasCustom = Boolean(settings.receivedFilesDir && settings.receivedFilesDir.trim());
+    saveDirHintEl.textContent = hasCustom ? '自定义' : '默认';
+    saveDirHintEl.classList.toggle('copied', hasCustom);
   }
 
   if (!sliderDragging) {
@@ -246,10 +371,25 @@ function syncWalletUI(): void {
   engine.setStrikeMode(onStrike);
 }
 
+function computeMenuNormalizedRect(): [number, number, number, number] | null {
+  if (menuEl.classList.contains('hidden')) return null;
+  const r = menuEl.getBoundingClientRect();
+  const w = Math.max(1, window.innerWidth);
+  const h = Math.max(1, window.innerHeight);
+  if (r.width <= 2 || r.height <= 2) return null;
+  const pad = 4;
+  return [
+    Math.max(0, (r.left - pad) / w),
+    Math.max(0, (r.top - pad) / h),
+    Math.min(1, (r.right + pad) / w),
+    Math.min(1, (r.bottom + pad) / h),
+  ];
+}
+
 function closeContextMenu(): void {
   if (!menuEl.classList.contains('hidden')) {
     menuEl.classList.add('hidden');
-    void invoke('set_menu_open', { open: false });
+    void invoke('set_menu_open', { open: false, rect: null });
     syncWin7OverlayFn?.(false);
   }
 }
@@ -257,13 +397,15 @@ function closeContextMenu(): void {
 function openContextMenu(clientX: number, clientY: number): void {
   syncMenuUI();
   menuEl.classList.remove('hidden');
-  void invoke('set_menu_open', { open: true });
 
   const rect = menuEl.getBoundingClientRect();
   const maxX = Math.max(8, window.innerWidth - rect.width - 8);
   const maxY = Math.max(8, window.innerHeight - rect.height - 8);
   menuEl.style.left = `${Math.max(8, Math.min(clientX, maxX))}px`;
   menuEl.style.top = `${Math.max(8, Math.min(clientY, maxY))}px`;
+
+  const normRect = computeMenuNormalizedRect();
+  void invoke('set_menu_open', { open: true, rect: normRect });
   syncWin7OverlayFn?.(true);
 }
 
@@ -672,6 +814,9 @@ async function bootstrap(): Promise<void> {
     const p = ev.payload;
     switch (p.kind) {
       case 'keyDown':
+        if (p.vk === 0x1b && !menuEl.classList.contains('hidden')) {
+          closeContextMenu();
+        }
         engine.onKeyDown(p.vk, p.repeat);
         if (!p.repeat && settings.typingSound && settings.typingSound !== 'none') {
           catAudio.playTypingSound(settings.typingSound, p.vk, engine.privacyMode);
@@ -725,21 +870,81 @@ async function bootstrap(): Promise<void> {
     },
   );
 
+  await listen<{
+    transferId: string;
+    direction: string;
+    fileName: string;
+    sentBytes: number;
+    totalBytes: number;
+    status: string;
+  }>('mini-file-transfer-progress', (ev) => {
+    const p = ev.payload;
+    if (p.direction === 'inbound' && p.status === 'receiving') {
+      const ratio = p.totalBytes > 0 ? p.sentBytes / p.totalBytes : 0;
+      engine.onFileIncomingProgress(p.fileName, ratio);
+    }
+  });
+
   await listen<{ transferId: string; fileName: string; savedPath: string; sizeBytes: number }>(
     'mini-file-received',
     (ev) => {
       const { fileName, savedPath } = ev.payload;
       engine.onFileReceivedFromPhone(fileName);
-      showNotificationToast(`📥 收到手机文件: ${fileName}`, {
-        actionLabel: '查看文件',
-        onAction: () => {
-          void invoke('reveal_received_file', { path: savedPath }).catch(() => {});
-          hideUpdateToast();
-        },
-        autoHideMs: 6500,
-      });
+      showDeliveryBubble(fileName, savedPath);
     },
   );
+
+  if (deliveryBubbleEl) {
+    const openDeliveredFile = () => {
+      const targetPath = lastReceivedFilePath;
+      hideDeliveryBubble();
+      if (targetPath) {
+        void invoke('reveal_received_file', { path: targetPath }).catch(() => {
+          void invoke('open_received_folder').catch(() => {});
+        });
+      } else {
+        void invoke('open_received_folder').catch(() => {});
+      }
+    };
+    deliveryBubbleEl.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+    });
+    deliveryBubbleEl.addEventListener('mousedown', (e) => {
+      e.stopPropagation();
+    });
+    deliveryBubbleEl.addEventListener('mouseenter', () => {
+      deliveryBubbleHovered = true;
+    });
+    deliveryBubbleEl.addEventListener('mouseleave', () => {
+      deliveryBubbleHovered = false;
+    });
+    deliveryBubbleEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openDeliveredFile();
+    });
+    deliveryBubbleEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openDeliveredFile();
+      }
+    });
+  }
+
+  deliveryBubbleCloseEl?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    hideDeliveryBubble();
+  });
+
+  window.addEventListener('resize', () => {
+    positionDeliveryBubble();
+    if (!menuEl.classList.contains('hidden')) {
+      void invoke('set_menu_open', { open: true, rect: computeMenuNormalizedRect() });
+    }
+  });
+
+  await listen('mini-close-menu', () => {
+    closeContextMenu();
+  });
 
   await listen<{ kind: 'text' | 'image_png'; updatedAt: number; byteLen: number }>(
     'mini-clipboard-received',
@@ -880,6 +1085,26 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  // Clicking anywhere outside #context-menu inside the pet window immediately dismisses it
+  // without accidentally starting a window drag or reopening the menu on empty space.
+  window.addEventListener(
+    'mousedown',
+    (e) => {
+      if (menuEl.classList.contains('hidden')) return;
+      if (menuEl.contains(e.target as Node)) return;
+      if (e.button === 2) {
+        const pt = engine.clientToLogical(e.clientX, e.clientY);
+        if (engine.isPointOverCat(pt.x, pt.y)) {
+          return;
+        }
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      closeContextMenu();
+    },
+    true,
+  );
+
   // Left-click drag to reposition transparent window
   canvas.addEventListener('mousedown', async (e) => {
     if (e.button === 0) {
@@ -901,6 +1126,13 @@ async function bootstrap(): Promise<void> {
   canvas.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     if (settings.clickThroughLocked && !altOverride && !e.altKey) return;
+    if (!menuEl.classList.contains('hidden')) {
+      const pt = engine.clientToLogical(e.clientX, e.clientY);
+      if (!engine.isPointOverCat(pt.x, pt.y)) {
+        closeContextMenu();
+        return;
+      }
+    }
     openContextMenu(e.clientX, e.clientY);
   });
 
@@ -1000,6 +1232,24 @@ async function bootstrap(): Promise<void> {
         });
         closeContextMenu();
         break;
+      case 'pick-save-dir':
+        closeContextMenu();
+        void invoke<ReceivedFilesDirInfo | null>('pick_received_files_dir')
+          .then((info) => {
+            if (info) {
+              settings.receivedFilesDir = info.customDir;
+              syncMenuUI();
+              showNotificationToast(`📁 文件保存位置已设为: ${info.resolvedDir}`, {
+                autoHideMs: 3600,
+              });
+            }
+          })
+          .catch((err) => {
+            showNotificationToast(`⚠ 设置保存位置失败: ${typeof err === 'string' ? err : String(err)}`, {
+              autoHideMs: 3600,
+            });
+          });
+        break;
       case 'desktop-shortcut':
         void createDesktopShortcut();
         break;
@@ -1060,6 +1310,18 @@ async function bootstrap(): Promise<void> {
               Math.min(physW, Math.ceil(r.right * dpr)),
               bot,
               Math.max(8, Math.round((bot - top) / 2)),
+            );
+          }
+        }
+        if (deliveryBubbleEl && !deliveryBubbleEl.classList.contains('hidden')) {
+          const r = deliveryBubbleEl.getBoundingClientRect();
+          if (r.width > 2 && r.height > 2) {
+            rects.push(
+              Math.max(0, Math.floor(r.left * dpr)),
+              Math.max(0, Math.floor(r.top * dpr)),
+              Math.min(physW, Math.ceil(r.right * dpr)),
+              Math.min(physH, Math.ceil((r.bottom + 8) * dpr)),
+              Math.round(14 * dpr),
             );
           }
         }

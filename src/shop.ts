@@ -9,7 +9,6 @@ import { DESK_THEMES } from './deskThemes';
 import type { KeyboardLayoutId } from './keyboardLayout';
 import {
   LAN_PRIVACY_COPY,
-  MAX_LAN_FILE_BYTES,
   formatCountdown,
   formatFileSize,
   formatLanStatusHint,
@@ -17,6 +16,7 @@ import {
   type AppSettings,
   type LanPairingQrResult,
   type LanSyncStatus,
+  type ReceivedFilesDirInfo,
 } from './lanLinkage';
 import {
   FREE_CRITTER_OPTIONS,
@@ -34,7 +34,7 @@ import {
   renderDeskThemeSvg,
   renderShopItemSvg,
 } from './shopIcons';
-import { OFFICIAL_DONATE_URL, OFFICIAL_SHARE_URL } from './siteConfig';
+import { OFFICIAL_DONATE_URL, OFFICIAL_SHARE_URL, OFFICIAL_SITE_URL } from './siteConfig';
 import QRCode from 'qrcode';
 import {
   POSTER_STAMPS,
@@ -1126,6 +1126,21 @@ function renderLinkagePane(): void {
     nameInput.value = settings?.deviceName || lanStatus.deviceName || 'MiniCat Desktop';
   }
 
+  const saveDirText = document.getElementById('linkage-save-dir-text');
+  const saveDirBadge = document.getElementById('linkage-save-dir-badge');
+  const resetSaveDirBtn = document.getElementById('btn-reset-save-dir');
+  if (saveDirText && receivedDirInfo) {
+    saveDirText.textContent = receivedDirInfo.resolvedDir;
+    saveDirText.title = receivedDirInfo.resolvedDir;
+  }
+  if (saveDirBadge && receivedDirInfo) {
+    saveDirBadge.textContent = receivedDirInfo.isDefault ? '默认' : '自定义';
+    saveDirBadge.classList.toggle('custom', !receivedDirInfo.isDefault);
+  }
+  if (resetSaveDirBtn && receivedDirInfo) {
+    resetSaveDirBtn.classList.toggle('hidden', receivedDirInfo.isDefault);
+  }
+
   const qrBox = document.getElementById('linkage-qr-box');
   const qrOffHint = document.getElementById('linkage-qr-off-hint');
   const qrCanvas = document.getElementById('linkage-qr-canvas') as HTMLCanvasElement | null;
@@ -1276,21 +1291,33 @@ function switchFilterTab(tab: FilterTab): void {
   }
 }
 
+let receivedDirInfo: ReceivedFilesDirInfo | null = null;
+
+async function refreshReceivedDirInfo(): Promise<void> {
+  try {
+    receivedDirInfo = await invoke<ReceivedFilesDirInfo>('get_received_files_dir');
+  } catch {
+    // ignore
+  }
+}
+
 async function bootstrapShop(): Promise<void> {
   mountStaticIcons();
   mountPosterControls();
   engine.start();
 
   try {
-    const [loadedSettings, loadedWallet, loadedCats, loadedLanStatus] = await Promise.all([
+    const [loadedSettings, loadedWallet, loadedCats, loadedLanStatus, loadedDirInfo] = await Promise.all([
       invoke<AppSettings>('get_settings'),
       invoke<WalletSnapshot>('get_wallet'),
       invoke<CatSkinConfig[]>('get_cats'),
       invoke<LanSyncStatus>('get_lan_sync_status').catch(() => lanStatus),
+      invoke<ReceivedFilesDirInfo>('get_received_files_dir').catch(() => null),
     ]);
     settings = loadedSettings;
     wallet = loadedWallet;
     lanStatus = loadedLanStatus;
+    receivedDirInfo = loadedDirInfo;
     if (Array.isArray(loadedCats) && loadedCats.length > 0) {
       cats = loadedCats;
     }
@@ -1383,6 +1410,9 @@ async function bootstrapShop(): Promise<void> {
     settings = ev.payload;
     syncPreviewEngine();
     renderCatalog();
+    void refreshReceivedDirInfo().then(() => {
+      if (activeFilter === 'linkage') renderLinkagePane();
+    });
   });
 
   await listen<CatSkinConfig[]>('mini-cats', (ev) => {
@@ -1424,6 +1454,28 @@ async function bootstrapShop(): Promise<void> {
 
   document.getElementById('btn-open-linkage')?.addEventListener('click', () => {
     switchFilterTab('linkage');
+  });
+
+  const openOfficialSiteForIOS = () => {
+    void invoke('open_release_page', { url: OFFICIAL_SITE_URL }).catch(() => {
+      window.open(OFFICIAL_SITE_URL, '_blank', 'noopener,noreferrer');
+    });
+  };
+
+  document.getElementById('btn-download-ios')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openOfficialSiteForIOS();
+  });
+
+  const iosBannerEl = document.getElementById('linkage-ios-banner');
+  iosBannerEl?.addEventListener('click', () => {
+    openOfficialSiteForIOS();
+  });
+  iosBannerEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openOfficialSiteForIOS();
+    }
   });
 
   const handleToggleLanSync = async (enabled: boolean) => {
@@ -1489,6 +1541,38 @@ async function bootstrapShop(): Promise<void> {
     });
   });
 
+  document.getElementById('btn-open-save-dir')?.addEventListener('click', () => {
+    void invoke('open_received_folder').catch((err) => {
+      showShopToast(`打开目录失败: ${String(err)}`, true);
+    });
+  });
+
+  document.getElementById('btn-pick-save-dir')?.addEventListener('click', async () => {
+    try {
+      const picked = await invoke<ReceivedFilesDirInfo | null>('pick_received_files_dir');
+      if (picked) {
+        receivedDirInfo = picked;
+        if (settings) settings = { ...settings, receivedFilesDir: picked.customDir };
+        renderLinkagePane();
+        showShopToast(`文件保存位置已更新为: ${picked.resolvedDir}`);
+      }
+    } catch (err) {
+      showShopToast(`选择保存位置失败: ${String(err)}`, true);
+    }
+  });
+
+  document.getElementById('btn-reset-save-dir')?.addEventListener('click', async () => {
+    try {
+      const info = await invoke<ReceivedFilesDirInfo>('set_received_files_dir', { dir: '' });
+      receivedDirInfo = info;
+      if (settings) settings = { ...settings, receivedFilesDir: '' };
+      renderLinkagePane();
+      showShopToast('已恢复默认文件保存位置');
+    } catch (err) {
+      showShopToast(`恢复默认位置失败: ${String(err)}`, true);
+    }
+  });
+
   document.getElementById('linkage-devices-list')?.addEventListener('click', async (e) => {
     const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-unpair]');
     const deviceId = btn?.dataset.unpair;
@@ -1525,10 +1609,6 @@ async function bootstrapShop(): Promise<void> {
     fileInputEl.value = '';
     if (files.length === 0) return;
     for (const file of files) {
-      if (file.size > MAX_LAN_FILE_BYTES) {
-        showShopToast(`文件 ${file.name} 超过 100 MiB 限制`, true);
-        continue;
-      }
       try {
         const buf = new Uint8Array(await file.arrayBuffer());
         await invoke<string>('send_file_bytes_to_phone', buf, {

@@ -10,14 +10,16 @@ use crate::lan_sync::protocol::{
     TextInputAction, FILE_CHUNK_RAW_BYTES, PROTOCOL_VERSION,
 };
 use crate::lan_sync::transfer::{
-    self, guess_mime_type, sha256_hex, ReceivedFileResult, TransferReceiver, MAX_FILE_BYTES,
+    self, guess_mime_type, sha256_hex, OfferOutcome, ReceivedFileResult, TransferReceiver,
     MAX_OUTBOUND_FILES,
 };
 use futures_util::{SinkExt, StreamExt};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::Read;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
@@ -304,11 +306,13 @@ pub struct LanServerCore {
     pub running: AtomicBool,
     pub port: AtomicU16,
     device_name: Mutex<String>,
+    received_dir: Mutex<PathBuf>,
     last_error: Mutex<Option<String>>,
     paired_devices: Mutex<Vec<PairedDeviceRecord>>,
     active_pair_token: Mutex<Option<ActivePairToken>>,
     active_peers: Mutex<HashMap<String, ActivePeerEntry>>,
     outbound_acks: Mutex<HashMap<String, OutboundAckEntry>>,
+    shared_receiver: Mutex<TransferReceiver>,
 }
 
 impl LanServerCore {
@@ -319,6 +323,7 @@ impl LanServerCore {
     ) -> Arc<Self> {
         let identity = load_or_create_identity(&storage.identity_path);
         let paired = load_paired_devices(&storage.paired_path);
+        let initial_received_dir = storage.received_dir.clone();
         Arc::new(Self {
             identity,
             storage,
@@ -327,12 +332,30 @@ impl LanServerCore {
             running: AtomicBool::new(false),
             port: AtomicU16::new(0),
             device_name: Mutex::new(device_name),
+            received_dir: Mutex::new(initial_received_dir.clone()),
             last_error: Mutex::new(None),
             paired_devices: Mutex::new(paired),
             active_pair_token: Mutex::new(None),
             active_peers: Mutex::new(HashMap::new()),
             outbound_acks: Mutex::new(HashMap::new()),
+            shared_receiver: Mutex::new(TransferReceiver::new(initial_received_dir)),
         })
+    }
+
+    pub fn set_received_dir(&self, dir: PathBuf) {
+        if let Ok(mut g) = self.received_dir.lock() {
+            *g = dir.clone();
+        }
+        if let Ok(mut rx) = self.shared_receiver.lock() {
+            rx.set_base_dir(dir);
+        }
+    }
+
+    pub fn get_received_dir(&self) -> PathBuf {
+        self.received_dir
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| self.storage.received_dir.clone())
     }
 
     pub fn set_device_name(&self, name: String) {
@@ -494,6 +517,9 @@ impl LanServerCore {
                     .send((FileAckStatus::Error, Some("connection_closed".to_string())));
             }
         }
+        if let Ok(mut rx) = self.shared_receiver.lock() {
+            rx.cleanup_all();
+        }
     }
 
     fn fail_outbound_acks_for_conn(&self, conn_id: u64) {
@@ -582,19 +608,19 @@ impl LanServerCore {
             .primary_peer()
             .ok_or_else(|| "no_connected_phone".to_string())?;
 
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Err("file_exceeds_100mib_limit".to_string());
-        }
-
         let clean_name = transfer::sanitize_file_name(&file_name);
         let transfer_id = format!("pc-tx-{}", generate_uuid_v4());
         let total_bytes = bytes.len() as u64;
         let sha256 = sha256_hex(&bytes);
-        let total_chunks = if bytes.is_empty() {
-            0u32
+        let total_chunks_u64 = if bytes.is_empty() {
+            0u64
         } else {
-            bytes.len().div_ceil(FILE_CHUNK_RAW_BYTES) as u32
+            total_bytes.div_ceil(FILE_CHUNK_RAW_BYTES as u64)
         };
+        if total_chunks_u64 > u32::MAX as u64 {
+            return Err("file_too_many_chunks".to_string());
+        }
+        let total_chunks = total_chunks_u64 as u32;
 
         let (ack_tx, ack_rx) = oneshot::channel();
         {
@@ -661,7 +687,183 @@ impl LanServerCore {
             tokio::task::yield_now().await;
         }
 
-        let ack = tokio::time::timeout(Duration::from_secs(30), ack_rx).await;
+        let ack = tokio::time::timeout(Duration::from_secs(300), ack_rx).await;
+        self.outbound_acks.lock().unwrap().remove(&transfer_id);
+
+        match ack {
+            Ok(Ok((status, reason))) => {
+                let status_str = match status {
+                    FileAckStatus::Received => "received",
+                    FileAckStatus::Saved => "saved",
+                    FileAckStatus::Rejected => "rejected",
+                    FileAckStatus::Error => "error",
+                };
+                self.callbacks.on_transfer_progress(FileTransferProgressEvent {
+                    transfer_id: transfer_id.clone(),
+                    direction: "outbound".to_string(),
+                    file_name: clean_name,
+                    sent_bytes: total_bytes,
+                    total_bytes,
+                    status: status_str.to_string(),
+                    reason: reason.clone(),
+                });
+                match status {
+                    FileAckStatus::Received | FileAckStatus::Saved => Ok(transfer_id),
+                    FileAckStatus::Rejected | FileAckStatus::Error => {
+                        Err(reason.unwrap_or_else(|| "peer_rejected_file".to_string()))
+                    }
+                }
+            }
+            Ok(Err(_)) => Err("transfer_ack_channel_dropped".to_string()),
+            Err(_) => Err("transfer_ack_timeout".to_string()),
+        }
+    }
+
+    async fn send_file_path_streaming(
+        self: &Arc<Self>,
+        path: &Path,
+        file_name: String,
+        mime_type: String,
+        total_bytes: u64,
+    ) -> Result<String, String> {
+        if !self.enabled.load(Ordering::Relaxed) || !self.running.load(Ordering::Relaxed) {
+            return Err("lan_sync_disabled".to_string());
+        }
+        let (peer_conn_id, peer_tx) = self
+            .primary_peer()
+            .ok_or_else(|| "no_connected_phone".to_string())?;
+
+        let total_chunks_u64 = if total_bytes == 0 {
+            0u64
+        } else {
+            total_bytes.div_ceil(FILE_CHUNK_RAW_BYTES as u64)
+        };
+        if total_chunks_u64 > u32::MAX as u64 {
+            return Err("file_too_many_chunks".to_string());
+        }
+        let total_chunks = total_chunks_u64 as u32;
+
+        // Pass 1: streaming SHA-256 on blocking thread so large files never load into RAM
+        let path_for_hash = path.to_path_buf();
+        let sha256 = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let mut f = File::open(&path_for_hash)
+                .map_err(|e| format!("read_file_failed: {}", e))?;
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 256 * 1024];
+            loop {
+                let n = f
+                    .read(&mut buf)
+                    .map_err(|e| format!("read_file_failed: {}", e))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            let digest = hasher.finalize();
+            let mut hex = String::with_capacity(64);
+            for b in digest {
+                hex.push_str(&format!("{:02x}", b));
+            }
+            Ok(hex)
+        })
+        .await
+        .map_err(|e| format!("hash_task_failed: {}", e))??;
+
+        let clean_name = transfer::sanitize_file_name(&file_name);
+        let transfer_id = format!("pc-tx-{}", generate_uuid_v4());
+
+        let (ack_tx, ack_rx) = oneshot::channel();
+        {
+            let peers = self.active_peers.lock().unwrap();
+            if !peers.values().any(|e| e.conn_id == peer_conn_id) {
+                return Err("peer_channel_closed".to_string());
+            }
+            self.outbound_acks.lock().unwrap().insert(
+                transfer_id.clone(),
+                OutboundAckEntry {
+                    conn_id: peer_conn_id,
+                    tx: ack_tx,
+                },
+            );
+        }
+
+        self.callbacks.on_transfer_progress(FileTransferProgressEvent {
+            transfer_id: transfer_id.clone(),
+            direction: "outbound".to_string(),
+            file_name: clean_name.clone(),
+            sent_bytes: 0,
+            total_bytes,
+            status: "sending".to_string(),
+            reason: None,
+        });
+
+        let offer = LanMessage::FileOffer {
+            transfer_id: transfer_id.clone(),
+            file_name: clean_name.clone(),
+            mime_type,
+            size_bytes: total_bytes,
+            sha256,
+            total_chunks,
+        };
+
+        if peer_tx.send(offer).await.is_err() {
+            self.outbound_acks.lock().unwrap().remove(&transfer_id);
+            return Err("peer_channel_closed".to_string());
+        }
+
+        // Pass 2: stream 48 KiB chunks directly from disk
+        if total_bytes > 0 {
+            let mut file = File::open(path).map_err(|e| {
+                self.outbound_acks.lock().unwrap().remove(&transfer_id);
+                format!("read_file_failed: {}", e)
+            })?;
+            let mut buf = vec![0u8; FILE_CHUNK_RAW_BYTES];
+            let mut chunk_idx: u32 = 0;
+            let mut sent_bytes: u64 = 0;
+            loop {
+                let mut filled = 0usize;
+                while filled < FILE_CHUNK_RAW_BYTES {
+                    match file.read(&mut buf[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(e) => {
+                            self.outbound_acks.lock().unwrap().remove(&transfer_id);
+                            return Err(format!("read_file_failed: {}", e));
+                        }
+                    }
+                }
+                if filled == 0 {
+                    break;
+                }
+                let msg = LanMessage::FileChunk {
+                    transfer_id: transfer_id.clone(),
+                    index: chunk_idx,
+                    data_base64: encode_base64(&buf[..filled]),
+                };
+                if peer_tx.send(msg).await.is_err() {
+                    self.outbound_acks.lock().unwrap().remove(&transfer_id);
+                    return Err("peer_channel_closed".to_string());
+                }
+                sent_bytes = sent_bytes.saturating_add(filled as u64);
+                if chunk_idx % 16 == 0 || sent_bytes >= total_bytes {
+                    self.callbacks.on_transfer_progress(FileTransferProgressEvent {
+                        transfer_id: transfer_id.clone(),
+                        direction: "outbound".to_string(),
+                        file_name: clean_name.clone(),
+                        sent_bytes,
+                        total_bytes,
+                        status: "sending".to_string(),
+                        reason: None,
+                    });
+                }
+                chunk_idx = chunk_idx.saturating_add(1);
+                if chunk_idx % 32 == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+        }
+
+        let ack = tokio::time::timeout(Duration::from_secs(300), ack_rx).await;
         self.outbound_acks.lock().unwrap().remove(&transfer_id);
 
         match ack {
@@ -715,17 +917,15 @@ impl LanServerCore {
             if !meta.is_file() {
                 return Err(format!("not_a_regular_file: {}", raw_path));
             }
-            if meta.len() > MAX_FILE_BYTES {
-                return Err("file_exceeds_100mib_limit".to_string());
-            }
             let file_name = p
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or("file")
                 .to_string();
             let mime = guess_mime_type(&p).to_string();
-            let bytes = fs::read(&p).map_err(|e| format!("read_file_failed: {}", e))?;
-            let tid = self.send_file_bytes_to_phone(file_name, mime, bytes).await?;
+            let tid = self
+                .send_file_path_streaming(&p, file_name, mime, meta.len())
+                .await?;
             transfer_ids.push(tid);
         }
         Ok(transfer_ids)
@@ -1090,7 +1290,6 @@ async fn handle_connection(
     let out_tx_loop = out_tx.clone();
 
     let mut session_join = tokio::spawn(async move {
-        let mut receiver = TransferReceiver::new(core_task.storage.received_dir.clone());
         loop {
             tokio::select! {
                 biased;
@@ -1142,7 +1341,6 @@ async fn handle_connection(
                                 &core_task,
                                 &peer_id_task,
                                 conn_id,
-                                &mut receiver,
                                 &out_tx_loop,
                                 msg,
                             ) {
@@ -1162,7 +1360,6 @@ async fn handle_connection(
                 }
             }
         }
-        receiver.cleanup_all();
         let _ = tokio::time::timeout(Duration::from_millis(250), ws_tx.close()).await;
     });
 
@@ -1225,7 +1422,6 @@ fn dispatch_inbound_message(
     core: &Arc<LanServerCore>,
     peer_device_id: &str,
     conn_id: u64,
-    receiver: &mut TransferReceiver,
     out_tx: &mpsc::Sender<LanMessage>,
     msg: LanMessage,
 ) -> bool {
@@ -1297,18 +1493,24 @@ fn dispatch_inbound_message(
             sha256,
             total_chunks,
         } => {
-            match receiver.handle_offer(
-                &transfer_id,
-                &file_name,
-                &mime_type,
-                size_bytes,
-                &sha256,
-                total_chunks,
-            ) {
-                Ok(Some(res)) => {
+            let outcome = {
+                let mut rx = core.shared_receiver.lock().unwrap();
+                rx.set_base_dir(core.get_received_dir());
+                rx.handle_offer_for_conn(
+                    conn_id,
+                    &transfer_id,
+                    &file_name,
+                    &mime_type,
+                    size_bytes,
+                    &sha256,
+                    total_chunks,
+                )
+            };
+            match outcome {
+                Ok(OfferOutcome::Completed(res)) => {
                     notify_received_file(core, out_tx, res);
                 }
-                Ok(None) => {
+                Ok(OfferOutcome::Started) => {
                     core.callbacks.on_transfer_progress(FileTransferProgressEvent {
                         transfer_id,
                         direction: "inbound".to_string(),
@@ -1319,15 +1521,29 @@ fn dispatch_inbound_message(
                         reason: None,
                     });
                 }
-                Err(reason) => {
-                    let status = if reason == "file_exceeds_100mib_limit" {
-                        FileAckStatus::Rejected
-                    } else {
-                        FileAckStatus::Error
-                    };
+                Ok(OfferOutcome::Resumed {
+                    next_index,
+                    written_bytes,
+                }) => {
+                    core.callbacks.on_transfer_progress(FileTransferProgressEvent {
+                        transfer_id: transfer_id.clone(),
+                        direction: "inbound".to_string(),
+                        file_name: transfer::sanitize_file_name(&file_name),
+                        sent_bytes: written_bytes,
+                        total_bytes: size_bytes,
+                        status: "receiving".to_string(),
+                        reason: None,
+                    });
                     let _ = out_tx.try_send(LanMessage::FileAck {
                         transfer_id,
-                        status,
+                        status: FileAckStatus::Received,
+                        reason: Some(format!("resume:{}", next_index)),
+                    });
+                }
+                Err(reason) => {
+                    let _ = out_tx.try_send(LanMessage::FileAck {
+                        transfer_id,
+                        status: FileAckStatus::Error,
                         reason: Some(reason),
                     });
                 }
@@ -1337,19 +1553,43 @@ fn dispatch_inbound_message(
             transfer_id,
             index,
             data_base64,
-        } => match receiver.handle_chunk(&transfer_id, index, &data_base64) {
-            Ok(Some(res)) => {
-                notify_received_file(core, out_tx, res);
+        } => {
+            let (chunk_res, progress_snap) = {
+                let mut rx = core.shared_receiver.lock().unwrap();
+                let res = rx.handle_chunk(&transfer_id, index, &data_base64);
+                let snap = if matches!(res, Ok(None)) && index % 16 == 0 {
+                    rx.active_progress(&transfer_id)
+                } else {
+                    None
+                };
+                (res, snap)
+            };
+            match chunk_res {
+                Ok(Some(res)) => {
+                    notify_received_file(core, out_tx, res);
+                }
+                Ok(None) => {
+                    if let Some((name, written, total)) = progress_snap {
+                        core.callbacks.on_transfer_progress(FileTransferProgressEvent {
+                            transfer_id,
+                            direction: "inbound".to_string(),
+                            file_name: name,
+                            sent_bytes: written,
+                            total_bytes: total,
+                            status: "receiving".to_string(),
+                            reason: None,
+                        });
+                    }
+                }
+                Err(reason) => {
+                    let _ = out_tx.try_send(LanMessage::FileAck {
+                        transfer_id,
+                        status: FileAckStatus::Error,
+                        reason: Some(reason),
+                    });
+                }
             }
-            Ok(None) => {}
-            Err(reason) => {
-                let _ = out_tx.try_send(LanMessage::FileAck {
-                    transfer_id,
-                    status: FileAckStatus::Error,
-                    reason: Some(reason),
-                });
-            }
-        },
+        }
         LanMessage::FileAck {
             transfer_id,
             status,
@@ -1398,6 +1638,7 @@ fn notify_received_file(
     out_tx: &mpsc::Sender<LanMessage>,
     res: ReceivedFileResult,
 ) {
+    transfer::record_saved_file(&res.saved_path);
     let saved_path = res.saved_path.to_string_lossy().to_string();
     let _ = out_tx.try_send(LanMessage::FileAck {
         transfer_id: res.transfer_id.clone(),
@@ -2632,13 +2873,11 @@ mod tests {
         crate::input_hook::set_hooks_paused(false);
         core.enabled.store(false, Ordering::SeqCst);
         let attempts_before = cb.inject_attempts.load(Ordering::SeqCst);
-        let mut rx = TransferReceiver::new(core.storage.received_dir.clone());
         let (out_tx, _out_rx) = mpsc::channel(4);
         let keep_alive = dispatch_inbound_message(
             &core,
             "ios-pause-1",
             1,
-            &mut rx,
             &out_tx,
             LanMessage::TextInput {
                 action: TextInputAction::Commit,

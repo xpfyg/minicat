@@ -209,15 +209,18 @@ test('normalizeLanAppSettings defaults lanSyncEnabled to false and clamps device
   assert.equal(defaults.lanSyncEnabled, false);
   assert.equal(defaults.lanSyncPort, 0);
   assert.equal(defaults.deviceName, 'MiniCat Desktop');
+  assert.equal(defaults.receivedFilesDir, '');
 
   const trimmed = normalizeLanAppSettings({
     lanSyncEnabled: true,
     lanSyncPort: 70000,
     deviceName: `   ${'X'.repeat(80)}   `,
+    receivedFilesDir: '  /Users/test/Desktop/Drops\n ',
   });
   assert.equal(trimmed.lanSyncEnabled, true);
   assert.equal(trimmed.lanSyncPort, 0);
   assert.equal(trimmed.deviceName.length, 64);
+  assert.equal(trimmed.receivedFilesDir, '/Users/test/Desktop/Drops');
 });
 
 test('countdown, expiration, status hints, file sizes & mood transition helpers', () => {
@@ -246,6 +249,7 @@ test('countdown, expiration, status hints, file sizes & mood transition helpers'
   assert.equal(formatFileSize(512), '512 B');
   assert.equal(formatFileSize(2048), '2.0 KB');
   assert.equal(formatFileSize(5 * 1024 * 1024), '5.0 MB');
+  assert.equal(formatFileSize(3 * 1024 * 1024 * 1024), '3.00 GB');
 
   assert.equal(shouldReportMoodTransition('neutral', 'neutral'), false);
   assert.equal(shouldReportMoodTransition('neutral', 'happy'), true);

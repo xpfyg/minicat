@@ -2,14 +2,28 @@ use crate::config;
 use crate::lan_sync::crypto::decode_base64;
 use crate::lan_sync::protocol::FILE_CHUNK_RAW_BYTES;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-pub const MAX_FILE_BYTES: u64 = 100 * 1024 * 1024;
+#[allow(dead_code)]
+pub const MAX_FILE_BYTES: u64 = u64::MAX;
 pub const MAX_ACTIVE_TRANSFERS: usize = 4;
 pub const MAX_OUTBOUND_FILES: usize = 20;
+pub const RESUME_MIME_MARKER: &str = ";minicat-resume=1";
+pub const STALE_INCOMING_TTL: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug)]
+pub enum OfferOutcome {
+    Completed(ReceivedFileResult),
+    Started,
+    Resumed { next_index: u32, written_bytes: u64 },
+}
+
+static RECENT_SAVED_FILES: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
 #[derive(Debug, Clone)]
 pub struct ReceivedFileResult {
@@ -118,7 +132,7 @@ fn sanitize_transfer_id(raw: &str) -> Option<String> {
     }
 }
 
-pub fn received_files_dir() -> PathBuf {
+pub fn default_received_files_dir() -> PathBuf {
     let base_dir = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .map(PathBuf::from)
@@ -132,15 +146,61 @@ pub fn received_files_dir() -> PathBuf {
     fallback
 }
 
-pub fn is_within_received_dir(path: &Path) -> bool {
-    let base = received_files_dir();
-    let Ok(canon_base) = fs::canonicalize(&base) else {
-        return false;
-    };
+pub fn received_files_dir() -> PathBuf {
+    default_received_files_dir()
+}
+
+pub fn resolve_received_files_dir(custom_dir: &str) -> PathBuf {
+    let trimmed = config::normalize_received_files_dir(custom_dir);
+    if !trimmed.is_empty() {
+        let custom_path = PathBuf::from(&trimmed);
+        if custom_path.exists() || fs::create_dir_all(&custom_path).is_ok() {
+            return custom_path;
+        }
+    }
+    default_received_files_dir()
+}
+
+pub fn record_saved_file(path: &Path) {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let set = RECENT_SAVED_FILES.get_or_init(|| Mutex::new(HashSet::new()));
+    if let Ok(mut guard) = set.lock() {
+        if guard.len() > 256 {
+            guard.clear();
+        }
+        guard.insert(canon);
+    }
+}
+
+pub fn is_allowed_reveal_path(path: &Path, custom_dir: &str) -> bool {
     let Ok(canon_target) = fs::canonicalize(path) else {
         return false;
     };
-    canon_target.starts_with(&canon_base)
+    if let Some(set) = RECENT_SAVED_FILES.get() {
+        if let Ok(guard) = set.lock() {
+            if guard.contains(&canon_target) {
+                return true;
+            }
+        }
+    }
+    let resolved = resolve_received_files_dir(custom_dir);
+    if let Ok(canon_resolved) = fs::canonicalize(&resolved) {
+        if canon_target.starts_with(&canon_resolved) {
+            return true;
+        }
+    }
+    let default_dir = default_received_files_dir();
+    if let Ok(canon_default) = fs::canonicalize(&default_dir) {
+        if canon_target.starts_with(&canon_default) {
+            return true;
+        }
+    }
+    false
+}
+
+#[allow(dead_code)]
+pub fn is_within_received_dir(path: &Path) -> bool {
+    is_allowed_reveal_path(path, "")
 }
 
 fn path_exists_including_symlinks(path: &Path) -> bool {
@@ -229,6 +289,8 @@ struct ActiveIncoming {
     hasher: Sha256,
     part_path: PathBuf,
     file: Option<File>,
+    owner_conn_id: u64,
+    last_updated: Instant,
 }
 
 impl ActiveIncoming {
@@ -256,6 +318,36 @@ impl TransferReceiver {
         Self::new(received_files_dir())
     }
 
+    pub fn set_base_dir(&mut self, base_dir: PathBuf) {
+        self.base_dir = base_dir;
+    }
+
+    pub fn active_progress(&self, transfer_id: &str) -> Option<(String, u64, u64)> {
+        let tid = sanitize_transfer_id(transfer_id)?;
+        let st = self.active.get(&tid)?;
+        Some((st.clean_name.clone(), st.written, st.size_bytes))
+    }
+
+    pub fn prune_stale(&mut self, max_idle: Duration) {
+        let stale_ids: Vec<String> = self
+            .active
+            .iter()
+            .filter_map(|(k, v)| {
+                if v.last_updated.elapsed() > max_idle {
+                    Some(k.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in stale_ids {
+            if let Some(st) = self.active.remove(&id) {
+                st.abort_cleanup();
+            }
+        }
+    }
+
+    #[allow(dead_code)]
     pub fn handle_offer(
         &mut self,
         transfer_id: &str,
@@ -265,30 +357,75 @@ impl TransferReceiver {
         sha256: &str,
         total_chunks: u32,
     ) -> Result<Option<ReceivedFileResult>, String> {
+        match self.handle_offer_for_conn(
+            0,
+            transfer_id,
+            file_name,
+            mime_type,
+            size_bytes,
+            sha256,
+            total_chunks,
+        )? {
+            OfferOutcome::Completed(res) => Ok(Some(res)),
+            OfferOutcome::Started | OfferOutcome::Resumed { .. } => Ok(None),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn handle_offer_for_conn(
+        &mut self,
+        conn_id: u64,
+        transfer_id: &str,
+        file_name: &str,
+        mime_type: &str,
+        size_bytes: u64,
+        sha256: &str,
+        total_chunks: u32,
+    ) -> Result<OfferOutcome, String> {
+        self.prune_stale(STALE_INCOMING_TTL);
+
         let tid = sanitize_transfer_id(transfer_id)
             .ok_or_else(|| "invalid_transfer_id".to_string())?;
-        if self.active.contains_key(&tid) {
-            return Err("duplicate_transfer_id".to_string());
-        }
-        if self.active.len() >= MAX_ACTIVE_TRANSFERS {
-            return Err("too_many_active_transfers".to_string());
-        }
-        if size_bytes > MAX_FILE_BYTES {
-            return Err("file_exceeds_100mib_limit".to_string());
-        }
+
+        let (clean_mime, is_resume_query) = match mime_type.trim().strip_suffix(RESUME_MIME_MARKER) {
+            Some(base) => (base.trim(), true),
+            None => (mime_type.trim(), false),
+        };
 
         let expected_chunks = if size_bytes == 0 {
             0u64
         } else {
             size_bytes.div_ceil(FILE_CHUNK_RAW_BYTES as u64)
         };
-        if (total_chunks as u64) != expected_chunks {
+        if expected_chunks > u32::MAX as u64 || (total_chunks as u64) != expected_chunks {
             return Err("invalid_total_chunks".to_string());
         }
 
         let expected_sha256 = sha256.trim().to_ascii_lowercase();
         if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err("invalid_sha256_hex".to_string());
+        }
+
+        if let Some(existing) = self.active.get_mut(&tid) {
+            if is_resume_query || existing.owner_conn_id != conn_id {
+                if existing.size_bytes == size_bytes
+                    && existing.expected_sha256 == expected_sha256
+                    && existing.total_chunks == total_chunks
+                {
+                    existing.owner_conn_id = conn_id;
+                    existing.last_updated = Instant::now();
+                    return Ok(OfferOutcome::Resumed {
+                        next_index: existing.next_index,
+                        written_bytes: existing.written,
+                    });
+                }
+                return Err("resume_metadata_mismatch".to_string());
+            }
+            return Err("duplicate_transfer_id".to_string());
+        }
+
+        if self.active.len() >= MAX_ACTIVE_TRANSFERS {
+            return Err("too_many_active_transfers".to_string());
         }
 
         let clean_name = sanitize_file_name(file_name);
@@ -305,7 +442,7 @@ impl TransferReceiver {
         let state = ActiveIncoming {
             transfer_id: tid.clone(),
             clean_name,
-            mime_type: mime_type.trim().to_string(),
+            mime_type: clean_mime.to_string(),
             size_bytes,
             expected_sha256,
             total_chunks,
@@ -314,14 +451,23 @@ impl TransferReceiver {
             hasher: Sha256::new(),
             part_path,
             file: Some(file),
+            owner_conn_id: conn_id,
+            last_updated: Instant::now(),
         };
 
         if total_chunks == 0 {
-            return self.finalize_state(state).map(Some);
+            return self.finalize_state(state).map(OfferOutcome::Completed);
         }
 
         self.active.insert(tid, state);
-        Ok(None)
+        if is_resume_query {
+            Ok(OfferOutcome::Resumed {
+                next_index: 0,
+                written_bytes: 0,
+            })
+        } else {
+            Ok(OfferOutcome::Started)
+        }
     }
 
     pub fn handle_chunk(
@@ -374,6 +520,7 @@ impl TransferReceiver {
         state.hasher.update(&chunk);
         state.written = state.written.saturating_add(chunk.len() as u64);
         state.next_index = state.next_index.saturating_add(1);
+        state.last_updated = Instant::now();
 
         if state.next_index == state.total_chunks {
             let finished = self.active.remove(&tid).unwrap();
@@ -551,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_byte_and_100mib_file_size_limits_enforced() {
+    fn zero_byte_and_multi_gib_file_offers_allowed_without_100mib_cap() {
         let dir = temp_test_dir("size_limits");
         let mut rx = TransferReceiver::new(dir.clone());
 
@@ -575,24 +722,28 @@ mod tests {
             .unwrap_err();
         assert_eq!(bad_chunks_err, "invalid_total_chunks");
 
-        let over_err = rx
+        // 5 GiB LAN file offer must be accepted without any 100 MiB cap
+        let five_gib: u64 = 5 * 1024 * 1024 * 1024;
+        let expected_chunks = five_gib.div_ceil(FILE_CHUNK_RAW_BYTES as u64) as u32;
+        let large_ok = rx
             .handle_offer(
-                "tx-over-limit",
-                "big.bin",
-                "application/octet-stream",
-                MAX_FILE_BYTES + 1,
+                "tx-5gib",
+                "movie.mkv",
+                "video/x-matroska",
+                five_gib,
                 &"a".repeat(64),
-                2134,
+                expected_chunks,
             )
-            .unwrap_err();
-        assert_eq!(over_err, "file_exceeds_100mib_limit");
+            .expect("multi-GiB LAN offer should be allowed");
+        assert!(large_ok.is_none());
+        rx.cleanup_all();
 
         let exact_err = rx
             .handle_offer(
-                "tx-exact-limit",
+                "tx-bad-chunks",
                 "exact.bin",
                 "application/octet-stream",
-                MAX_FILE_BYTES,
+                five_gib,
                 &"a".repeat(64),
                 0,
             )
@@ -633,6 +784,83 @@ mod tests {
         assert_eq!(saved.file_name, "photo (1).png");
         assert_eq!(fs::read(&saved.saved_path).unwrap(), payload);
         assert_eq!(fs::read_link(&broken_link).unwrap(), missing_target);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn interrupted_transfer_resumes_from_next_chunk_across_reconnect() {
+        let dir = temp_test_dir("resume");
+        let mut rx = TransferReceiver::new(dir.clone());
+
+        let mut payload = vec![0u8; FILE_CHUNK_RAW_BYTES * 2 + 321];
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b = (i % 251) as u8;
+        }
+        let digest = sha256_hex(&payload);
+        let total_chunks = 3u32;
+
+        // Connection 1 starts transfer and uploads chunk 0, then drops
+        let start = rx
+            .handle_offer_for_conn(
+                101,
+                "tx-resume-1",
+                "big_video.mp4",
+                "video/mp4",
+                payload.len() as u64,
+                &digest,
+                total_chunks,
+            )
+            .unwrap();
+        assert!(matches!(start, OfferOutcome::Started));
+        assert!(rx
+            .handle_chunk("tx-resume-1", 0, &encode_base64(&payload[..FILE_CHUNK_RAW_BYTES]))
+            .unwrap()
+            .is_none());
+
+        // Connection 2 reconnects and sends resume offer for the same transfer_id
+        let resumed = rx
+            .handle_offer_for_conn(
+                202,
+                "tx-resume-1",
+                "big_video.mp4",
+                "video/mp4;minicat-resume=1",
+                payload.len() as u64,
+                &digest,
+                total_chunks,
+            )
+            .unwrap();
+        match resumed {
+            OfferOutcome::Resumed {
+                next_index,
+                written_bytes,
+            } => {
+                assert_eq!(next_index, 1);
+                assert_eq!(written_bytes, FILE_CHUNK_RAW_BYTES as u64);
+            }
+            other => panic!("expected OfferOutcome::Resumed, got {:?}", other),
+        }
+
+        // Connection 2 uploads remaining chunks 1 and 2
+        assert!(rx
+            .handle_chunk(
+                "tx-resume-1",
+                1,
+                &encode_base64(&payload[FILE_CHUNK_RAW_BYTES..FILE_CHUNK_RAW_BYTES * 2]),
+            )
+            .unwrap()
+            .is_none());
+        let saved = rx
+            .handle_chunk(
+                "tx-resume-1",
+                2,
+                &encode_base64(&payload[FILE_CHUNK_RAW_BYTES * 2..]),
+            )
+            .unwrap()
+            .expect("final resumed chunk should complete transfer");
+        assert_eq!(saved.file_name, "big_video.mp4");
+        assert_eq!(saved.mime_type, "video/mp4");
+        assert_eq!(fs::read(&saved.saved_path).unwrap(), payload);
 
         let _ = fs::remove_dir_all(&dir);
     }
