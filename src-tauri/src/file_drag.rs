@@ -294,6 +294,7 @@ pub fn start_file_drag_watcher(
     app: AppHandle,
     active_flag: Arc<AtomicBool>,
     settings: Arc<Mutex<AppSettings>>,
+    lan_connected: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let mut active = false;
@@ -308,7 +309,11 @@ pub fn start_file_drag_watcher(
         loop {
             std::thread::sleep(Duration::from_millis(if active { 40 } else { 70 }));
 
-            let enabled = settings.lock().map(|s| s.trash_helper).unwrap_or(true);
+            let (trash_on, lan_on) = settings
+                .lock()
+                .map(|s| (s.trash_helper, s.lan_sync_enabled))
+                .unwrap_or((true, false));
+            let enabled = trash_on || (lan_on && lan_connected.load(Ordering::Relaxed));
 
             #[allow(unused_mut)]
             let mut detected = false;

@@ -245,13 +245,13 @@ mod mac_impl {
             num_bytes: isize,
             encoding: u32,
             is_external_rep: u8,
-        ) -> *mut c_void;
+        ) -> *const c_void;
         fn CFGetTypeID(cf: *const c_void) -> usize;
         fn CFStringGetTypeID() -> usize;
         fn CFEqual(cf1: *const c_void, cf2: *const c_void) -> u8;
     }
 
-    unsafe fn make_cf_string(s: &str) -> *mut c_void {
+    unsafe fn make_cf_string(s: &str) -> *const c_void {
         CFStringCreateWithBytes(
             std::ptr::null(),
             s.as_ptr(),
@@ -263,9 +263,9 @@ mod mac_impl {
 
     pub struct AxDetector {
         sys_wide: *mut c_void,
-        attr_focused: *mut c_void,
-        attr_subrole: *mut c_void,
-        secure_subrole: *mut c_void,
+        attr_focused: *const c_void,
+        attr_subrole: *const c_void,
+        secure_subrole: *const c_void,
     }
 
     impl AxDetector {

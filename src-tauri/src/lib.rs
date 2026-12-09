@@ -6,6 +6,7 @@ mod cursor_hide;
 mod economy;
 mod file_drag;
 mod input_hook;
+mod lan_sync;
 mod mcp;
 mod media;
 mod privacy;
@@ -178,11 +179,16 @@ pub fn run_mcp_stdio() {
 pub struct AppState {
     pub settings: Arc<Mutex<AppSettings>>,
     pub menu_open: Arc<AtomicBool>,
+    pub menu_rect: Arc<Mutex<Option<[f64; 4]>>>,
+    pub menu_opened_at: Arc<Mutex<Option<Instant>>>,
     pub dragging: Arc<AtomicBool>,
     pub mcp_enabled: Arc<AtomicBool>,
     pub update_banner_open: Arc<AtomicBool>,
     pub paused_guard: Arc<AtomicBool>,
     pub file_drag_active: Arc<AtomicBool>,
+    pub lan_connected: Arc<AtomicBool>,
+    pub delivery_bubble_rect: Arc<Mutex<Option<[f64; 4]>>>,
+    pub lan_sync_menu_item: Mutex<Option<tauri::menu::CheckMenuItem<tauri::Wry>>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -243,6 +249,8 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
     patch.equipped_desk_prop = config::normalize_equipped_desk_prop(&patch.equipped_desk_prop);
     patch.critter_skin = config::normalize_critter_skin(&patch.critter_skin);
     patch.typing_sound = config::normalize_typing_sound(&patch.typing_sound);
+    patch.device_name = config::normalize_device_name(&patch.device_name);
+    patch.received_files_dir = config::normalize_received_files_dir(&patch.received_files_dir);
 
     let (prev_autostart, prev_scale, prev_layout) = {
         let s = state.settings.lock().unwrap();
@@ -272,13 +280,143 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
         *s = patch.clone();
         save_settings(&s);
     }
+    tray::sync_lan_toggle(&app, patch.lan_sync_enabled);
+    lan_sync::on_settings_updated(&app, &patch);
     let _ = app.emit("mini-settings", patch.clone());
     patch
 }
 
 #[tauri::command]
-fn set_menu_open(state: State<'_, AppState>, open: bool) {
-    state.menu_open.store(open, Ordering::Relaxed);
+fn set_menu_open(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    open: bool,
+    rect: Option<[f64; 4]>,
+) {
+    let prev = state.menu_open.swap(open, Ordering::SeqCst);
+    if let Ok(mut g) = state.menu_rect.lock() {
+        *g = if open { rect } else { None };
+    }
+    if let Ok(mut opened_at) = state.menu_opened_at.lock() {
+        if open {
+            if !prev || opened_at.is_none() {
+                *opened_at = Some(Instant::now());
+            }
+        } else {
+            *opened_at = None;
+        }
+    }
+    if open && !prev {
+        #[cfg(windows)]
+        let skip_focus = win_needs_win7_ulw();
+        #[cfg(not(windows))]
+        let skip_focus = false;
+        if !skip_focus {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_focus();
+            }
+        }
+    }
+}
+
+pub(crate) fn check_outside_click_close_menu(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.menu_open.load(Ordering::Relaxed) {
+        return;
+    }
+    let opened_recently = state
+        .menu_opened_at
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|t| t.elapsed() < Duration::from_millis(80))
+        .unwrap_or(false);
+    if opened_recently {
+        return;
+    }
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let sf = win.scale_factor().unwrap_or(1.0);
+    let Some((cx, cy)) = get_cursor_pos(sf) else {
+        return;
+    };
+    let (win_x, win_y, w, h) = {
+        #[cfg(windows)]
+        if win_needs_win7_ulw() {
+            match win7_layered::get_rect() {
+                Some((ux, uy, uw, uh)) => (ux, uy, uw.max(1) as f64, uh.max(1) as f64),
+                None => return,
+            }
+        } else {
+            match (win.outer_position(), win.outer_size()) {
+                (Ok(pos), Ok(size)) => (pos.x, pos.y, size.width.max(1) as f64, size.height.max(1) as f64),
+                _ => return,
+            }
+        }
+        #[cfg(not(windows))]
+        match (win.outer_position(), win.outer_size()) {
+            (Ok(pos), Ok(size)) => (pos.x, pos.y, size.width.max(1) as f64, size.height.max(1) as f64),
+            _ => return,
+        }
+    };
+
+    let rx = (cx - win_x) as f64 / w;
+    let ry = (cy - win_y) as f64 / h;
+    let inside_window = rx >= 0.0 && rx <= 1.0 && ry >= 0.0 && ry <= 1.0;
+    let inside_menu = if inside_window {
+        state
+            .menu_rect
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .map(|[l, t, r, b]| rx >= l && rx <= r && ry >= t && ry <= b)
+            .unwrap_or(true)
+    } else {
+        false
+    };
+
+    if !inside_menu {
+        state.menu_open.store(false, Ordering::SeqCst);
+        if let Ok(mut g) = state.menu_rect.lock() {
+            *g = None;
+        }
+        if let Ok(mut t) = state.menu_opened_at.lock() {
+            *t = None;
+        }
+        let _ = app.emit("mini-close-menu", ());
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_any_mouse_button_down() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+    unsafe {
+        // kCGEventSourceStateCombinedSessionState = 0; Left=0, Right=1, Center=2
+        CGEventSourceButtonState(0, 0)
+            || CGEventSourceButtonState(0, 1)
+            || CGEventSourceButtonState(0, 2)
+    }
+}
+
+#[cfg(windows)]
+fn is_any_mouse_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+    };
+    unsafe {
+        (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RBUTTON as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_MBUTTON as i32) as u16 & 0x8000) != 0
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
+fn is_any_mouse_button_down() -> bool {
+    false
 }
 
 #[tauri::command]
@@ -338,6 +476,13 @@ pub(crate) fn pet_trash_side(app: &AppHandle) -> &'static str {
 #[tauri::command]
 fn set_update_banner_open(state: State<'_, AppState>, open: bool) {
     state.update_banner_open.store(open, Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn set_delivery_bubble_rect(state: State<'_, AppState>, rect: Option<[f64; 4]>) {
+    if let Ok(mut g) = state.delivery_bubble_rect.lock() {
+        *g = rect;
+    }
 }
 
 #[tauri::command]
@@ -534,18 +679,43 @@ async fn dev_vault_exec(
     Ok(snap)
 }
 
-pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
+pub fn open_or_focus_shop_window_with_tab(
+    app: &AppHandle,
+    tab: Option<&str>,
+) -> Result<(), String> {
+    let clean_tab: Option<String> = tab.and_then(|t| {
+        let filtered: String = t
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(32)
+            .collect();
+        if filtered.is_empty() {
+            None
+        } else {
+            Some(filtered)
+        }
+    });
+
     if let Some(win) = app.get_webview_window("shop") {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
+        if let Some(t) = clean_tab {
+            let _ = app.emit_to("shop", "mini-shop-navigate", t);
+        }
         return Ok(());
     }
+
+    let url_path = match clean_tab {
+        Some(t) => format!("shop.html?tab={}", t),
+        None => "shop.html".to_string(),
+    };
 
     let mut builder = tauri::WebviewWindowBuilder::new(
         app,
         "shop",
-        tauri::WebviewUrl::App("shop.html".into()),
+        tauri::WebviewUrl::App(url_path.into()),
     )
     .title("MiniCat 皮肤商城")
     .inner_size(960.0, 640.0)
@@ -577,15 +747,23 @@ pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
         .map_err(|e| format!("无法打开皮肤商城窗口: {}", e))
 }
 
+#[allow(dead_code)]
+pub fn open_or_focus_shop_window(app: &AppHandle) -> Result<(), String> {
+    open_or_focus_shop_window_with_tab(app, None)
+}
+
 #[tauri::command]
-async fn open_shop_window(app: AppHandle) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || open_or_focus_shop_window(&app))
-        .await
-        .map_err(|e| format!("打开商城任务异常: {}", e))?
+async fn open_shop_window(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        open_or_focus_shop_window_with_tab(&app, tab.as_deref())
+    })
+    .await
+    .map_err(|e| format!("打开商城任务异常: {}", e))?
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    lan_sync::shutdown();
     economy::flush();
     shutdown_pet_windows();
     app.exit(0);
@@ -638,6 +816,9 @@ pub fn reload_and_emit_all(app: &AppHandle) {
             );
         }
     }
+
+    tray::sync_lan_toggle(app, disk_settings.lan_sync_enabled);
+    lan_sync::on_settings_updated(app, &disk_settings);
 
     let _ = app.emit("mini-cats", cats);
     let _ = app.emit("mini-settings", disk_settings);
@@ -1312,12 +1493,14 @@ fn start_hit_test_loop(
     update_banner_open: Arc<AtomicBool>,
     paused_guard: Arc<AtomicBool>,
     file_drag_active: Arc<AtomicBool>,
+    delivery_bubble_rect: Arc<Mutex<Option<[f64; 4]>>>,
 ) {
     std::thread::spawn(move || {
         let mut last_ignore: Option<bool> = None;
         let mut last_cursor: (i32, i32) = (i32::MIN, i32::MIN);
         let mut last_alt_override = false;
         let mut last_effective_locked = false;
+        let mut was_mouse_down = false;
         let mut cached_visible = true;
         let mut cached_sf: f64 = 1.0;
         let mut cached_rect: Option<(i32, i32, f64, f64)> = None;
@@ -1353,6 +1536,16 @@ fn start_hit_test_loop(
             #[cfg(not(windows))]
             let is_win7_ulw = false;
 
+            let is_menu = menu_open.load(Ordering::Relaxed);
+            if is_menu {
+                let now_down = is_any_mouse_button_down();
+                if now_down && !was_mouse_down {
+                    check_outside_click_close_menu(&app);
+                }
+                was_mouse_down = now_down;
+            } else {
+                was_mouse_down = false;
+            }
             let is_menu = menu_open.load(Ordering::Relaxed);
             let is_drag = dragging.load(Ordering::Relaxed);
             let is_banner = update_banner_open.load(Ordering::Relaxed);
@@ -1562,11 +1755,18 @@ fn start_hit_test_loop(
             }
 
             let over_banner = is_banner && inside && ry <= 0.19;
+            let over_delivery_bubble = inside
+                && delivery_bubble_rect
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .map(|[l, t, r, b]| rx >= l && rx <= r && ry >= t && ry <= b)
+                    .unwrap_or(false);
 
             // On Windows 7/8 ULW mode, UpdateLayeredWindow(ULW_ALPHA) natively passes through all
             // alpha==0 pixels at the OS level, so we ONLY toggle WS_EX_TRANSPARENT on ulw_hwnd when
             // click-through is explicitly locked (`effective_locked`).
-            let should_ignore = if is_menu || is_drag || over_banner {
+            let should_ignore = if is_menu || is_drag || over_banner || over_delivery_bubble {
                 false
             } else if effective_locked {
                 true
@@ -1643,9 +1843,11 @@ fn start_hit_test_loop(
                 );
             }
 
-            // Adaptive polling: responsive ~30Hz while hovering/moving/interacting,
-            // relaxed ~12.5Hz when cursor is idle outside the pet window.
-            next_sleep_ms = if cursor_moved || inside || is_menu || is_drag || is_banner || alt_override || is_file_drag {
+            // Adaptive polling: responsive ~60Hz while context menu is open (outside-click detection),
+            // ~30Hz while hovering/moving/interacting, relaxed ~12.5Hz when idle outside the pet window.
+            next_sleep_ms = if is_menu {
+                16
+            } else if cursor_moved || inside || is_drag || is_banner || alt_override || is_file_drag {
                 33
             } else {
                 80
@@ -1935,15 +2137,23 @@ pub fn run() {
     }
     let settings_arc = Arc::new(Mutex::new(initial_settings.clone()));
     let menu_open = Arc::new(AtomicBool::new(false));
+    let menu_rect: Arc<Mutex<Option<[f64; 4]>>> = Arc::new(Mutex::new(None));
+    let menu_opened_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let dragging = Arc::new(AtomicBool::new(false));
     let mcp_enabled = Arc::new(AtomicBool::new(initial_settings.mcp_enabled));
     let update_banner_open = Arc::new(AtomicBool::new(false));
     let paused_guard = Arc::new(AtomicBool::new(false));
     let file_drag_active = Arc::new(AtomicBool::new(false));
     let file_drag_for_setup = file_drag_active.clone();
+    let lan_connected = Arc::new(AtomicBool::new(false));
+    let lan_connected_for_setup = lan_connected.clone();
+    let delivery_bubble_rect: Arc<Mutex<Option<[f64; 4]>>> = Arc::new(Mutex::new(None));
+    let delivery_bubble_for_setup = delivery_bubble_rect.clone();
 
     let settings_for_setup = settings_arc.clone();
     let menu_for_setup = menu_open.clone();
+    let menu_rect_for_setup = menu_rect.clone();
+    let menu_opened_at_for_setup = menu_opened_at.clone();
     let drag_for_setup = dragging.clone();
     let mcp_for_setup = mcp_enabled.clone();
     let banner_for_setup = update_banner_open.clone();
@@ -1953,11 +2163,16 @@ pub fn run() {
         .manage(AppState {
             settings: settings_arc,
             menu_open,
+            menu_rect,
+            menu_opened_at,
             dragging,
             mcp_enabled,
             update_banner_open,
             paused_guard,
             file_drag_active,
+            lan_connected,
+            delivery_bubble_rect,
+            lan_sync_menu_item: Mutex::new(None),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -2018,6 +2233,33 @@ pub fn run() {
                     }
                     let _ = win.set_position(PhysicalPosition::new(target_x, target_y));
                 }
+
+                let app_for_blur = handle.clone();
+                let menu_flag_for_blur = menu_for_setup.clone();
+                let menu_rect_for_blur = menu_rect_for_setup.clone();
+                let menu_opened_for_blur = menu_opened_at_for_setup.clone();
+                win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Focused(false) = event {
+                        if menu_flag_for_blur.load(Ordering::Relaxed) {
+                            let just_opened = menu_opened_for_blur
+                                .lock()
+                                .ok()
+                                .and_then(|g| *g)
+                                .map(|t| t.elapsed() < Duration::from_millis(120))
+                                .unwrap_or(false);
+                            if !just_opened {
+                                menu_flag_for_blur.store(false, Ordering::SeqCst);
+                                if let Ok(mut g) = menu_rect_for_blur.lock() {
+                                    *g = None;
+                                }
+                                if let Ok(mut t) = menu_opened_for_blur.lock() {
+                                    *t = None;
+                                }
+                                let _ = app_for_blur.emit("mini-close-menu", ());
+                            }
+                        }
+                    }
+                });
             }
 
             tray::setup_tray(&handle, &s)?;
@@ -2034,10 +2276,12 @@ pub fn run() {
                 paused_for_setup.clone(),
             );
             cursor_hide::init(handle.clone());
+            lan_sync::init(&handle, &s, lan_connected_for_setup.clone());
             file_drag::start_file_drag_watcher(
                 handle.clone(),
                 file_drag_for_setup.clone(),
                 settings_for_setup.clone(),
+                lan_connected_for_setup,
             );
             start_hit_test_loop(
                 handle.clone(),
@@ -2047,6 +2291,7 @@ pub fn run() {
                 banner_for_setup,
                 paused_for_setup,
                 file_drag_for_setup,
+                delivery_bubble_for_setup,
             );
             start_storage_watcher(handle.clone());
             updater::start_background_update_checker(handle.clone());
@@ -2099,6 +2344,7 @@ pub fn run() {
             set_menu_open,
             set_dragging,
             set_update_banner_open,
+            set_delivery_bubble_rect,
             set_file_drop_active,
             file_drag::trash_files,
             cursor_hide::set_cursor_hidden,
@@ -2119,12 +2365,26 @@ pub fn run() {
             purchase_shop_item,
             dev_vault_exec,
             open_shop_window,
+            lan_sync::get_lan_sync_status,
+            lan_sync::set_lan_sync_enabled,
+            lan_sync::get_pairing_qr_payload,
+            lan_sync::unpair_device,
+            lan_sync::send_files_to_phone,
+            lan_sync::send_file_bytes_to_phone,
+            lan_sync::report_cat_mood,
+            lan_sync::push_clipboard_to_phone,
+            lan_sync::reveal_received_file,
+            lan_sync::open_received_folder,
+            lan_sync::get_received_files_dir,
+            lan_sync::set_received_files_dir,
+            lan_sync::pick_received_files_dir,
             quit_app,
         ])
         .build(tauri::generate_context!())
         .expect("error while running MiniCat")
         .run(|_app, event| {
             if let tauri::RunEvent::Exit = event {
+                lan_sync::shutdown();
                 economy::flush();
                 cursor_hide::restore_now();
             }

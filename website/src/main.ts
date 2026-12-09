@@ -7,7 +7,7 @@ import { keyboardEventToVk } from './webKeyMap';
 import { DESK_THEMES } from '../../src/deskThemes';
 
 const GITHUB_REPO = 'xpfyg/minicat';
-const DEFAULT_RELEASE_TAG = 'v5.1.3';
+const DEFAULT_RELEASE_TAG = 'v5.2.1';
 
 interface ReleaseAsset {
   name: string;

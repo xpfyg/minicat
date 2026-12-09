@@ -79,6 +79,7 @@ export const UI_ICONS = {
   sparkles: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z"/></svg>`,
   lock: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`,
   bag: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8h12l1 12H5L6 8Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>`,
+  phone: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 5.5h3"/><circle cx="12" cy="18" r="0.9" fill="currentColor" stroke="none"/></svg>`,
   play: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 4 20 12 6 20 6 4"/></svg>`,
   reset: `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>`,
   check: `<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.2 4.2L19 7"/></svg>`,
@@ -747,6 +748,15 @@ export function renderShopItemSvg(category: ShopItemCategory, id: string): strin
         <rect x="26" y="23" width="10.5" height="6.5" rx="2" fill="#090d16" stroke="#f472b6" stroke-width="1.4"/>
         <path d="M22 25.5h4" stroke="#e2e8f0" stroke-width="1.5"/><path d="M14 24.8l2.5 3M28.5 24.8l2.5 3" stroke="#ffffff" stroke-width="1.2" stroke-linecap="round"/>
         <path d="M39 10v7a2.2 2.2 0 1 1-1.5-2V11l4-1v5.5a2.2 2.2 0 1 1-1.5-2V9l-1 1Z" fill="#c8f538"/>
+      </svg>`;
+    case 'act-delivery':
+      return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none">
+        <rect x="9" y="16" width="30" height="23" rx="4" fill="#d99a5b" stroke="#6b3e17" stroke-width="1.6"/>
+        <path d="M9 22.5h30" stroke="#9a5c22" stroke-width="1.4"/>
+        <rect x="20.5" y="16" width="7" height="10" fill="#fde68a" stroke="#92400e" stroke-width="1.1"/>
+        <rect x="13.5" y="26.5" width="11" height="7" rx="1.5" fill="#fff7ed" stroke="#b45309" stroke-width="1"/>
+        <circle cx="34" cy="14" r="7" fill="#ef4444" stroke="#7f1d1d" stroke-width="1.4"/>
+        <path d="M31 14l2.1 2.2 4.1-4.3" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/>
       </svg>`;
     case 'act-gift':
       return `<svg viewBox="0 0 48 48" width="40" height="40" fill="none">
