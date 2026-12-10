@@ -1,7 +1,6 @@
 import './style.css';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { MiniCatEngine, type KeyboardOrientation } from './catEngine';
 import { catAudio } from './audio';
@@ -61,7 +60,7 @@ interface UpdateProgressEvent {
   info: UpdateInfo | null;
 }
 
-let appVersion = '5.2.1';
+let appVersion = '5.2.2';
 let latestUpdateInfo: UpdateInfo | null = null;
 let updateBusy = false;
 let dismissedVersion: string | null = null;
@@ -69,6 +68,8 @@ let toastAutoHideTimer: number | null = null;
 let toastInstallHandler: (() => void) | null = null;
 let toastOpenHandler: (() => void) | null = null;
 let sliderDragging = false;
+let petDragging = false;
+let petDragSafetyTimer: number | null = null;
 let altOverride = false;
 let lastKnownLockState: boolean | null = null;
 let syncWin7OverlayFn: ((focusMenu?: boolean) => void) | null = null;
@@ -960,6 +961,7 @@ async function bootstrap(): Promise<void> {
   let lastCursorKeepalive = 0;
   window.setInterval(() => {
     const want =
+      !petDragging &&
       settings.flyingToys !== false &&
       menuEl.classList.contains('hidden') &&
       engine.isCritterActive();
@@ -1105,21 +1107,55 @@ async function bootstrap(): Promise<void> {
     true,
   );
 
-  // Left-click drag to reposition transparent window
-  canvas.addEventListener('mousedown', async (e) => {
-    if (e.button === 0) {
-      closeContextMenu();
-      if (settings.clickThroughLocked && !altOverride && !e.altKey) return;
-      canvas.classList.add('pet-dragging');
-      void invoke('set_dragging', { dragging: true });
-      try {
-        await getCurrentWindow().startDragging();
-      } finally {
-        canvas.classList.remove('pet-dragging');
-        void invoke('set_dragging', { dragging: false });
-        void invoke('save_window_pos');
-      }
+  const finishPetDragVisual = () => {
+    petDragging = false;
+    if (petDragSafetyTimer !== null) {
+      window.clearTimeout(petDragSafetyTimer);
+      petDragSafetyTimer = null;
     }
+    canvas.classList.remove('pet-dragging');
+  };
+
+  await listen('mini-drag-end', () => {
+    finishPetDragVisual();
+  });
+
+  canvas.addEventListener('dragstart', (e) => {
+    e.preventDefault();
+  });
+
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 0 && petDragging) {
+      void invoke('end_window_drag').catch(() => {});
+    }
+  });
+
+  // Left-click drag to reposition transparent window via native Rust cursor tracking
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    closeContextMenu();
+    if (settings.clickThroughLocked && !altOverride && !e.altKey) return;
+    e.preventDefault();
+    petDragging = true;
+    canvas.classList.add('pet-dragging');
+    if (cursorHidden) {
+      cursorHidden = false;
+      void invoke('set_cursor_hidden', { hidden: false }).catch(() => {});
+    }
+    if (petDragSafetyTimer !== null) {
+      window.clearTimeout(petDragSafetyTimer);
+    }
+    petDragSafetyTimer = window.setTimeout(() => {
+      finishPetDragVisual();
+    }, 15000);
+
+    const vw = Math.max(1, window.innerWidth);
+    const vh = Math.max(1, window.innerHeight);
+    const grabRx = Math.max(0.02, Math.min(0.98, e.clientX / vw));
+    const grabRy = Math.max(0.02, Math.min(0.98, e.clientY / vh));
+    void invoke('begin_window_drag', { grabRx, grabRy }).catch(() => {
+      finishPetDragVisual();
+    });
   });
 
   // Right-click opens sleek dark glass settings menu
@@ -1136,7 +1172,12 @@ async function bootstrap(): Promise<void> {
     openContextMenu(e.clientX, e.clientY);
   });
 
-  window.addEventListener('blur', () => closeContextMenu());
+  window.addEventListener('blur', () => {
+    closeContextMenu();
+    if (petDragging) {
+      void invoke('end_window_drag').catch(() => {});
+    }
+  });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') closeContextMenu();
   });

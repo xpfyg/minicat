@@ -24,7 +24,7 @@ use config::{
     save_settings, set_windows_autostart, AppSettings,
 };
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Size, State};
@@ -68,8 +68,8 @@ fn resize_window_anchored_bottom_right(
         let new_pw = (new_w * sf).round() as i32;
         let new_ph = (new_h * sf).round() as i32;
         if let Some((ox, oy, ow, oh)) = old_rect {
-            let new_x = (ox + ow - new_pw).max(0);
-            let new_y = (oy + oh - new_ph).max(0);
+            let new_x = ox + ow - new_pw;
+            let new_y = oy + oh - new_ph;
             if new_x != ox || new_y != oy {
                 win7_layered::set_position(new_x, new_y);
             }
@@ -93,8 +93,8 @@ fn resize_window_anchored_bottom_right(
     if let (Some(pos), Some(sz)) = (old_pos, old_size) {
         let new_pw = (new_w * sf).round() as i32;
         let new_ph = (new_h * sf).round() as i32;
-        let new_x = (pos.x + sz.width as i32 - new_pw).max(0);
-        let new_y = (pos.y + sz.height as i32 - new_ph).max(0);
+        let new_x = pos.x + sz.width as i32 - new_pw;
+        let new_y = pos.y + sz.height as i32 - new_ph;
         if new_x != pos.x || new_y != pos.y {
             let _ = win.set_position(PhysicalPosition::new(new_x, new_y));
         }
@@ -182,6 +182,9 @@ pub struct AppState {
     pub menu_rect: Arc<Mutex<Option<[f64; 4]>>>,
     pub menu_opened_at: Arc<Mutex<Option<Instant>>>,
     pub dragging: Arc<AtomicBool>,
+    pub drag_seq: Arc<AtomicU64>,
+    pub geom_dirty: Arc<AtomicBool>,
+    pub last_drag_end_ms: Arc<AtomicU64>,
     pub mcp_enabled: Arc<AtomicBool>,
     pub update_banner_open: Arc<AtomicBool>,
     pub paused_guard: Arc<AtomicBool>,
@@ -272,6 +275,7 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut patch: AppSet
                 patch.x = Some(nx);
                 patch.y = Some(ny);
             }
+            state.geom_dirty.store(true, Ordering::SeqCst);
         }
     }
 
@@ -419,9 +423,431 @@ fn is_any_mouse_button_down() -> bool {
     false
 }
 
+#[cfg(target_os = "macos")]
+fn is_primary_mouse_button_down() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+    // kCGEventSourceStateCombinedSessionState = 0; kCGMouseButtonLeft = 0
+    unsafe { CGEventSourceButtonState(0, 0) }
+}
+
+#[cfg(windows)]
+fn is_primary_mouse_button_down() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+        (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(windows)))]
+fn is_primary_mouse_button_down() -> bool {
+    false
+}
+
+fn monotonic_ms() -> u64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+fn clamp_rect_to_bounds(
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    bx: f64,
+    by: f64,
+    bw: f64,
+    bh: f64,
+    min_visible: f64,
+) -> (f64, f64) {
+    if bw <= 0.0 || bh <= 0.0 {
+        return (x, y);
+    }
+    let w_safe = w.max(1.0);
+    let h_safe = h.max(1.0);
+    let keep_x = min_visible.min(w_safe).min(bw);
+    let keep_y = min_visible.min(h_safe).min(bh);
+    let min_x = bx - w_safe + keep_x;
+    let max_x = bx + bw - keep_x;
+    let min_y = by - h_safe + keep_y;
+    let max_y = by + bh - keep_y;
+    let cx = if min_x <= max_x {
+        x.clamp(min_x, max_x)
+    } else {
+        x
+    };
+    let cy = if min_y <= max_y {
+        y.clamp(min_y, max_y)
+    } else {
+        y
+    };
+    (cx, cy)
+}
+
+#[cfg(windows)]
+fn clamp_drag_position_windows(x: f64, y: f64, w: f64, h: f64) -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    let (vx, vy, vw, vh) = unsafe {
+        (
+            GetSystemMetrics(SM_XVIRTUALSCREEN) as f64,
+            GetSystemMetrics(SM_YVIRTUALSCREEN) as f64,
+            GetSystemMetrics(SM_CXVIRTUALSCREEN) as f64,
+            GetSystemMetrics(SM_CYVIRTUALSCREEN) as f64,
+        )
+    };
+    let (cx, cy) = clamp_rect_to_bounds(x, y, w, h, vx, vy, vw, vh, 72.0);
+    (cx.round() as i32, cy.round() as i32)
+}
+
+#[cfg(target_os = "macos")]
+fn clamp_drag_position_macos(app: &AppHandle, lx: f64, ly: f64, lw: f64, lh: f64) -> (f64, f64) {
+    let Ok(monitors) = app.available_monitors() else {
+        return (lx, ly);
+    };
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for m in monitors {
+        let sf = m.scale_factor().max(0.5);
+        let mx = m.position().x as f64 / sf;
+        let my = m.position().y as f64 / sf;
+        let mw = m.size().width as f64 / sf;
+        let mh = m.size().height as f64 / sf;
+        if mw > 0.0 && mh > 0.0 {
+            min_x = min_x.min(mx);
+            min_y = min_y.min(my);
+            max_x = max_x.max(mx + mw);
+            max_y = max_y.max(my + mh);
+        }
+    }
+    if !min_x.is_finite() || !min_y.is_finite() || max_x <= min_x || max_y <= min_y {
+        return (lx, ly);
+    }
+    clamp_rect_to_bounds(lx, ly, lw, lh, min_x, min_y, max_x - min_x, max_y - min_y, 72.0)
+}
+
+fn persist_main_window_position(app: &AppHandle, settings: &Arc<Mutex<AppSettings>>) {
+    #[cfg(windows)]
+    if win_needs_win7_ulw() {
+        if let Some((x, y, _, _)) = win7_layered::get_rect() {
+            let mut s = settings.lock().unwrap();
+            s.x = Some(x);
+            s.y = Some(y);
+            save_settings(&s);
+        }
+        return;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(pos) = win.outer_position() {
+            let mut s = settings.lock().unwrap();
+            s.x = Some(pos.x);
+            s.y = Some(pos.y);
+            save_settings(&s);
+        }
+    }
+}
+
 #[tauri::command]
 fn set_dragging(state: State<'_, AppState>, dragging: bool) {
-    state.dragging.store(dragging, Ordering::Relaxed);
+    state.dragging.store(dragging, Ordering::SeqCst);
+    if !dragging {
+        state
+            .last_drag_end_ms
+            .store(monotonic_ms(), Ordering::SeqCst);
+        state.geom_dirty.store(true, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+fn end_window_drag(state: State<'_, AppState>) {
+    if !is_primary_mouse_button_down() {
+        state.dragging.store(false, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+fn begin_window_drag(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    grab_rx: f64,
+    grab_ry: f64,
+) {
+    let grab_rx = if grab_rx.is_finite() {
+        grab_rx.clamp(0.02, 0.98)
+    } else {
+        0.5
+    };
+    let grab_ry = if grab_ry.is_finite() {
+        grab_ry.clamp(0.02, 0.98)
+    } else {
+        0.5
+    };
+
+    cursor_hide::restore_now();
+    state.menu_open.store(false, Ordering::SeqCst);
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = (grab_rx, grab_ry);
+        state.dragging.store(true, Ordering::SeqCst);
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_ignore_cursor_events(false);
+            let _ = win.start_dragging();
+        }
+        state.dragging.store(false, Ordering::SeqCst);
+        state
+            .last_drag_end_ms
+            .store(monotonic_ms(), Ordering::SeqCst);
+        state.geom_dirty.store(true, Ordering::SeqCst);
+        persist_main_window_position(&app, &state.settings);
+        let _ = app.emit("mini-drag-end", ());
+        return;
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let seq = state.drag_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        state.dragging.store(true, Ordering::SeqCst);
+        state.geom_dirty.store(true, Ordering::SeqCst);
+
+        #[cfg(windows)]
+        if win_needs_win7_ulw() {
+            win7_layered::set_click_through(false);
+        } else if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_ignore_cursor_events(false);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_ignore_cursor_events(false);
+        }
+
+        let initial_cursor: Option<(f64, f64)> = {
+            #[cfg(windows)]
+            {
+                get_cursor_pos(1.0).map(|(x, y)| (x as f64, y as f64))
+            }
+            #[cfg(target_os = "macos")]
+            {
+                input_hook::macos_hook::cursor_pos_points()
+            }
+        };
+
+        let Some((start_x, start_y)) = initial_cursor else {
+            state.dragging.store(false, Ordering::SeqCst);
+            state
+                .last_drag_end_ms
+                .store(monotonic_ms(), Ordering::SeqCst);
+            state.geom_dirty.store(true, Ordering::SeqCst);
+            let _ = app.emit("mini-drag-end", ());
+            return;
+        };
+
+        if !is_primary_mouse_button_down() {
+            state.dragging.store(false, Ordering::SeqCst);
+            state
+                .last_drag_end_ms
+                .store(monotonic_ms(), Ordering::SeqCst);
+            state.geom_dirty.store(true, Ordering::SeqCst);
+            let _ = app.emit("mini-drag-end", ());
+            return;
+        }
+
+        let drag_seq = state.drag_seq.clone();
+        let dragging = state.dragging.clone();
+        let geom_dirty = state.geom_dirty.clone();
+        let last_drag_end_ms = state.last_drag_end_ms.clone();
+        let settings = state.settings.clone();
+
+        let _ = std::thread::Builder::new()
+            .name("minicat-window-drag".to_string())
+            .spawn(move || {
+                let latest_cursor = Arc::new(Mutex::new((start_x, start_y)));
+                let move_in_flight = Arc::new(AtomicBool::new(false));
+                let mut has_moved = false;
+                let mut last_queued = (start_x, start_y);
+                #[cfg(windows)]
+                let move_threshold = 2.0;
+                #[cfg(target_os = "macos")]
+                let move_threshold = 1.5;
+
+                while drag_seq.load(Ordering::SeqCst) == seq
+                    && dragging.load(Ordering::SeqCst)
+                    && is_primary_mouse_button_down()
+                {
+                    let cur_opt: Option<(f64, f64)> = {
+                        #[cfg(windows)]
+                        {
+                            get_cursor_pos(1.0).map(|(x, y)| (x as f64, y as f64))
+                        }
+                        #[cfg(target_os = "macos")]
+                        {
+                            input_hook::macos_hook::cursor_pos_points()
+                        }
+                    };
+
+                    if let Some((cx, cy)) = cur_opt {
+                        if !has_moved
+                            && ((cx - start_x).abs() >= move_threshold
+                                || (cy - start_y).abs() >= move_threshold)
+                        {
+                            has_moved = true;
+                        }
+
+                        if has_moved
+                            && ((cx - last_queued.0).abs() >= 0.25
+                                || (cy - last_queued.1).abs() >= 0.25)
+                        {
+                            last_queued = (cx, cy);
+                            if let Ok(mut g) = latest_cursor.lock() {
+                                *g = (cx, cy);
+                            }
+                            if !move_in_flight.swap(true, Ordering::AcqRel) {
+                                let app_m = app.clone();
+                                let cursor_m = latest_cursor.clone();
+                                let in_flight_m = move_in_flight.clone();
+                                let geom_dirty_m = geom_dirty.clone();
+                                let dispatched = app.run_on_main_thread(move || {
+                                    let (tcx, tcy) = cursor_m
+                                        .lock()
+                                        .map(|g| *g)
+                                        .unwrap_or((cx, cy));
+
+                                    #[cfg(windows)]
+                                    {
+                                        if win_needs_win7_ulw() {
+                                            if let Some((_, _, uw, uh)) = win7_layered::get_rect() {
+                                                let w = uw.max(1) as f64;
+                                                let h = uh.max(1) as f64;
+                                                let (nx, ny) = clamp_drag_position_windows(
+                                                    tcx - w * grab_rx,
+                                                    tcy - h * grab_ry,
+                                                    w,
+                                                    h,
+                                                );
+                                                win7_layered::set_position(nx, ny);
+                                                if win7_layered::is_overlay_active() {
+                                                    if let Some(w_main) =
+                                                        app_m.get_webview_window("main")
+                                                    {
+                                                        let _ = w_main.set_position(
+                                                            PhysicalPosition::new(nx, ny),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        } else if let Some(w_main) =
+                                            app_m.get_webview_window("main")
+                                        {
+                                            if let Ok(raw_hwnd) = w_main.hwnd() {
+                                                use windows_sys::Win32::Foundation::RECT;
+                                                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                                                    GetWindowRect, SetWindowPos, SWP_NOACTIVATE,
+                                                    SWP_NOSIZE, SWP_NOZORDER,
+                                                };
+                                                let hwnd = raw_hwnd.0
+                                                    as windows_sys::Win32::Foundation::HWND;
+                                                let mut rect = RECT {
+                                                    left: 0,
+                                                    top: 0,
+                                                    right: 0,
+                                                    bottom: 0,
+                                                };
+                                                let got_rect = unsafe {
+                                                    GetWindowRect(hwnd, &mut rect) != 0
+                                                };
+                                                let (cur_w, cur_h) = if got_rect {
+                                                    (
+                                                        (rect.right - rect.left).max(1) as f64,
+                                                        (rect.bottom - rect.top).max(1) as f64,
+                                                    )
+                                                } else if let Ok(sz) = w_main.outer_size() {
+                                                    (
+                                                        sz.width.max(1) as f64,
+                                                        sz.height.max(1) as f64,
+                                                    )
+                                                } else {
+                                                    (BASE_WIDTH, BASE_HEIGHT)
+                                                };
+                                                let (nx, ny) = clamp_drag_position_windows(
+                                                    tcx - cur_w * grab_rx,
+                                                    tcy - cur_h * grab_ry,
+                                                    cur_w,
+                                                    cur_h,
+                                                );
+                                                unsafe {
+                                                    let _ = SetWindowPos(
+                                                        hwnd,
+                                                        std::ptr::null_mut(),
+                                                        nx,
+                                                        ny,
+                                                        0,
+                                                        0,
+                                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    #[cfg(target_os = "macos")]
+                                    {
+                                        if let Some(w_main) = app_m.get_webview_window("main") {
+                                            let sf = w_main.scale_factor().unwrap_or(1.0).max(0.5);
+                                            let (lw, lh) = match w_main.outer_size() {
+                                                Ok(sz) if sz.width > 0 && sz.height > 0 => {
+                                                    (sz.width as f64 / sf, sz.height as f64 / sf)
+                                                }
+                                                _ => (BASE_WIDTH, BASE_HEIGHT),
+                                            };
+                                            let (nx, ny) = clamp_drag_position_macos(
+                                                &app_m,
+                                                tcx - lw * grab_rx,
+                                                tcy - lh * grab_ry,
+                                                lw,
+                                                lh,
+                                            );
+                                            let _ = w_main.set_position(tauri::Position::Logical(
+                                                tauri::LogicalPosition::new(nx, ny),
+                                            ));
+                                        }
+                                    }
+
+                                    geom_dirty_m.store(true, Ordering::Release);
+                                    in_flight_m.store(false, Ordering::Release);
+                                });
+                                if dispatched.is_err() {
+                                    move_in_flight.store(false, Ordering::Release);
+                                }
+                            }
+                        }
+                    }
+
+                    std::thread::sleep(Duration::from_millis(8));
+                }
+
+                if drag_seq.load(Ordering::SeqCst) == seq {
+                    last_drag_end_ms.store(monotonic_ms(), Ordering::SeqCst);
+                    dragging.store(false, Ordering::SeqCst);
+                    geom_dirty.store(true, Ordering::SeqCst);
+                    if has_moved {
+                        persist_main_window_position(&app, &settings);
+                    }
+                    let _ = app.emit("mini-drag-end", ());
+                }
+            });
+    }
 }
 
 /// Frontend hint: a file drag is hovering inside the pet window (webview drag-enter),
@@ -591,24 +1017,8 @@ fn save_poster_image(data_url: String, file_name: String) -> Result<String, Stri
 
 #[tauri::command]
 fn save_window_pos(app: AppHandle, state: State<'_, AppState>) {
-    #[cfg(windows)]
-    if win_needs_win7_ulw() {
-        if let Some((x, y, _, _)) = win7_layered::get_rect() {
-            let mut s = state.settings.lock().unwrap();
-            s.x = Some(x);
-            s.y = Some(y);
-            save_settings(&s);
-        }
-        return;
-    }
-    if let Some(win) = app.get_webview_window("main") {
-        if let Ok(pos) = win.outer_position() {
-            let mut s = state.settings.lock().unwrap();
-            s.x = Some(pos.x);
-            s.y = Some(pos.y);
-            save_settings(&s);
-        }
-    }
+    state.geom_dirty.store(true, Ordering::SeqCst);
+    persist_main_window_position(&app, &state.settings);
 }
 
 #[tauri::command]
@@ -726,6 +1136,7 @@ pub fn open_or_focus_shop_window_with_tab(
     .transparent(false)
     .center()
     .focused(true)
+    .accept_first_mouse(true)
     .enable_clipboard_access();
 
     // CRITICAL on Windows WebView2: every window sharing the default UserDataFolder MUST pass
@@ -814,6 +1225,7 @@ pub fn reload_and_emit_all(app: &AppHandle) {
                 &disk_settings.keyboard_layout,
                 disk_settings.scale,
             );
+            state.geom_dirty.store(true, Ordering::SeqCst);
         }
     }
 
@@ -855,6 +1267,7 @@ pub fn apply_scale_and_save(app: &AppHandle, scale: f64) {
     let new_pos = app
         .get_webview_window("main")
         .and_then(|win| resize_window_anchored_bottom_right(&win, &layout, clamped));
+    state.geom_dirty.store(true, Ordering::SeqCst);
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.scale = clamped;
@@ -875,6 +1288,7 @@ pub fn apply_keyboard_layout_and_save(app: &AppHandle, layout: &str) {
     let new_pos = app
         .get_webview_window("main")
         .and_then(|win| resize_window_anchored_bottom_right(&win, &normalized, cur_scale));
+    state.geom_dirty.store(true, Ordering::SeqCst);
     let updated = {
         let mut s = state.settings.lock().unwrap();
         s.keyboard_layout = normalized;
@@ -931,6 +1345,7 @@ pub fn reset_window_position(app: &AppHandle) {
         }
 
         let state = app.state::<AppState>();
+        state.geom_dirty.store(true, Ordering::SeqCst);
         let mut s = state.settings.lock().unwrap();
         s.x = Some(target_x);
         s.y = Some(target_y);
@@ -1469,20 +1884,34 @@ pub fn configure_macos_fullscreen_overlay(win: &tauri::WebviewWindow, always_on_
 }
 
 fn is_over_interactive_silhouette(rx: f64, ry: f64, is_108: bool) -> (bool, bool) {
-    // Cat body/head oval centered around (0.48, 0.49) for 65% or (0.51, 0.48) for 108-key
-    let (cat_cx, cat_rx) = if is_108 { (0.51, 0.21) } else { (0.48, 0.25) };
-    let dx_cat = (rx - cat_cx) / cat_rx;
-    let dy_cat = (ry - 0.49) / 0.27;
-    let over_cat = (dx_cat * dx_cat + dy_cat * dy_cat) <= 1.0;
-
-    // Keyboard & mouse lower area
-    let over_desk = if is_108 {
-        rx >= 0.04 && rx <= 0.94 && ry >= 0.65 && ry <= 0.94
-    } else {
-        rx >= 0.06 && rx <= 0.92 && ry >= 0.65 && ry <= 0.91
+    let in_oval = |cx: f64, cy: f64, rad_x: f64, rad_y: f64| -> bool {
+        let dx = (rx - cx) / rad_x;
+        let dy = (ry - cy) / rad_y;
+        (dx * dx + dy * dy) <= 1.0
     };
 
-    (over_cat || over_desk, over_cat)
+    // Cover upper forehead, ears, hats/halos, mouse-tracking head lean, torso, tail, and desk props
+    // while keeping outer top-left / top-right sky corners click-through.
+    let (in_head_oval, in_torso_oval, in_body_tail_oval, over_desk) = if is_108 {
+        (
+            in_oval(0.51, 0.26, 0.24, 0.22),
+            in_oval(0.51, 0.49, 0.24, 0.21),
+            in_oval(0.52, 0.52, 0.30, 0.22),
+            rx >= 0.02 && rx <= 0.97 && ry >= 0.58 && ry <= 0.96,
+        )
+    } else {
+        (
+            in_oval(0.47, 0.28, 0.29, 0.23),
+            in_oval(0.48, 0.50, 0.27, 0.21),
+            in_oval(0.50, 0.53, 0.35, 0.22),
+            rx >= 0.03 && rx <= 0.96 && ry >= 0.58 && ry <= 0.94,
+        )
+    };
+
+    let over_cat = (in_head_oval || in_torso_oval) && ry <= 0.68;
+    let over_interactive = in_head_oval || in_torso_oval || in_body_tail_oval || over_desk;
+
+    (over_interactive, over_cat)
 }
 
 fn start_hit_test_loop(
@@ -1490,6 +1919,8 @@ fn start_hit_test_loop(
     settings: Arc<Mutex<AppSettings>>,
     menu_open: Arc<AtomicBool>,
     dragging: Arc<AtomicBool>,
+    geom_dirty: Arc<AtomicBool>,
+    last_drag_end_ms: Arc<AtomicU64>,
     update_banner_open: Arc<AtomicBool>,
     paused_guard: Arc<AtomicBool>,
     file_drag_active: Arc<AtomicBool>,
@@ -1550,12 +1981,17 @@ fn start_hit_test_loop(
             let is_drag = dragging.load(Ordering::Relaxed);
             let is_banner = update_banner_open.load(Ordering::Relaxed);
             let is_file_drag = file_drag_active.load(Ordering::Relaxed);
+            let dirty = geom_dirty.swap(false, Ordering::AcqRel);
+            let in_drag_grace =
+                monotonic_ms().saturating_sub(last_drag_end_ms.load(Ordering::Relaxed)) < 220;
 
             let need_geom_refresh = cached_rect.is_none()
+                || dirty
                 || is_drag
+                || in_drag_grace
                 || is_menu
                 || is_banner
-                || last_geom_refresh.elapsed() >= Duration::from_millis(500);
+                || last_geom_refresh.elapsed() >= Duration::from_millis(250);
 
             if need_geom_refresh {
                 cached_visible = if is_win7_ulw {
@@ -1599,7 +2035,21 @@ fn start_hit_test_loop(
                     }
                     match (sw.outer_position(), sw.outer_size()) {
                         (Ok(p), Ok(s)) if s.width > 0 && s.height > 0 => {
-                            Some((p.x, p.y, s.width as i32, s.height as i32))
+                            #[cfg(target_os = "macos")]
+                            {
+                                let shop_sf = sw.scale_factor().unwrap_or(1.0).max(0.5);
+                                let ratio = cached_sf / shop_sf;
+                                Some((
+                                    (p.x as f64 * ratio).round() as i32,
+                                    (p.y as f64 * ratio).round() as i32,
+                                    (s.width as f64 * ratio).round() as i32,
+                                    (s.height as f64 * ratio).round() as i32,
+                                ))
+                            }
+                            #[cfg(not(target_os = "macos"))]
+                            {
+                                Some((p.x, p.y, s.width as i32, s.height as i32))
+                            }
                         }
                         _ => None,
                     }
@@ -1766,7 +2216,12 @@ fn start_hit_test_loop(
             // On Windows 7/8 ULW mode, UpdateLayeredWindow(ULW_ALPHA) natively passes through all
             // alpha==0 pixels at the OS level, so we ONLY toggle WS_EX_TRANSPARENT on ulw_hwnd when
             // click-through is explicitly locked (`effective_locked`).
-            let should_ignore = if is_menu || is_drag || over_banner || over_delivery_bubble {
+            let should_ignore = if is_menu
+                || is_drag
+                || (in_drag_grace && !effective_locked)
+                || over_banner
+                || over_delivery_bubble
+            {
                 false
             } else if effective_locked {
                 true
@@ -1843,14 +2298,26 @@ fn start_hit_test_loop(
                 );
             }
 
-            // Adaptive polling: responsive ~60Hz while context menu is open (outside-click detection),
-            // ~30Hz while hovering/moving/interacting, relaxed ~12.5Hz when idle outside the pet window.
-            next_sleep_ms = if is_menu {
+            let approach_margin = 160;
+            let near_window = cx >= win_x - approach_margin
+                && cx <= win_x + w as i32 + approach_margin
+                && cy >= win_y - approach_margin
+                && cy <= win_y + h as i32 + approach_margin;
+
+            // Adaptive polling: ~62.5Hz whenever near/inside the pet window, dragging, or menu open
+            // so fast approach-and-drag clicks never land before click-through turns off; ~33Hz when far.
+            next_sleep_ms = if is_menu
+                || is_drag
+                || in_drag_grace
+                || inside
+                || near_window
+                || is_banner
+                || alt_override
+                || is_file_drag
+            {
                 16
-            } else if cursor_moved || inside || is_drag || is_banner || alt_override || is_file_drag {
-                33
             } else {
-                80
+                30
             };
         }
     });
@@ -2140,6 +2607,9 @@ pub fn run() {
     let menu_rect: Arc<Mutex<Option<[f64; 4]>>> = Arc::new(Mutex::new(None));
     let menu_opened_at: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     let dragging = Arc::new(AtomicBool::new(false));
+    let drag_seq = Arc::new(AtomicU64::new(0));
+    let geom_dirty = Arc::new(AtomicBool::new(true));
+    let last_drag_end_ms = Arc::new(AtomicU64::new(0));
     let mcp_enabled = Arc::new(AtomicBool::new(initial_settings.mcp_enabled));
     let update_banner_open = Arc::new(AtomicBool::new(false));
     let paused_guard = Arc::new(AtomicBool::new(false));
@@ -2155,6 +2625,8 @@ pub fn run() {
     let menu_rect_for_setup = menu_rect.clone();
     let menu_opened_at_for_setup = menu_opened_at.clone();
     let drag_for_setup = dragging.clone();
+    let geom_dirty_for_setup = geom_dirty.clone();
+    let last_drag_end_for_setup = last_drag_end_ms.clone();
     let mcp_for_setup = mcp_enabled.clone();
     let banner_for_setup = update_banner_open.clone();
     let paused_for_setup = paused_guard.clone();
@@ -2166,6 +2638,9 @@ pub fn run() {
             menu_rect,
             menu_opened_at,
             dragging,
+            drag_seq,
+            geom_dirty,
+            last_drag_end_ms,
             mcp_enabled,
             update_banner_open,
             paused_guard,
@@ -2288,6 +2763,8 @@ pub fn run() {
                 settings_for_setup,
                 menu_for_setup,
                 drag_for_setup,
+                geom_dirty_for_setup,
+                last_drag_end_for_setup,
                 banner_for_setup,
                 paused_for_setup,
                 file_drag_for_setup,
@@ -2343,6 +2820,8 @@ pub fn run() {
             update_settings,
             set_menu_open,
             set_dragging,
+            begin_window_drag,
+            end_window_drag,
             set_update_banner_open,
             set_delivery_bubble_rect,
             set_file_drop_active,
@@ -2389,6 +2868,91 @@ pub fn run() {
                 cursor_hide::restore_now();
             }
         });
+}
+
+#[cfg(test)]
+mod drag_and_hittest_tests {
+    use super::*;
+
+    #[test]
+    fn silhouette_covers_head_ears_lean_and_desk_while_keeping_sky_corners_click_through() {
+        for is_108 in [false, true] {
+            // Upper forehead / ears / headgear
+            assert_eq!(
+                is_over_interactive_silhouette(0.50, 0.10, is_108),
+                (true, true),
+                "head/ears/hat should be draggable & pettable (is_108={})",
+                is_108
+            );
+            // Cat center
+            assert_eq!(
+                is_over_interactive_silhouette(0.48, 0.48, is_108),
+                (true, true),
+                "cat center should be draggable & pettable (is_108={})",
+                is_108
+            );
+            // Keyboard deck should be draggable but not trigger head-petting squint
+            assert_eq!(
+                is_over_interactive_silhouette(0.50, 0.80, is_108),
+                (true, false),
+                "keyboard should be interactive but not over_cat (is_108={})",
+                is_108
+            );
+            // Right-side desk prop area should be draggable
+            assert_eq!(
+                is_over_interactive_silhouette(0.88, 0.64, is_108),
+                (true, false),
+                "desk props should be interactive (is_108={})",
+                is_108
+            );
+            // Empty top-left and top-right sky corners stay click-through
+            assert_eq!(
+                is_over_interactive_silhouette(0.05, 0.08, is_108),
+                (false, false),
+                "top-left empty corner should stay click-through (is_108={})",
+                is_108
+            );
+            assert_eq!(
+                is_over_interactive_silhouette(0.95, 0.08, is_108),
+                (false, false),
+                "top-right empty corner should stay click-through (is_108={})",
+                is_108
+            );
+        }
+
+        // Mouse-tracking left head lean on 65% layout
+        assert_eq!(
+            is_over_interactive_silhouette(0.24, 0.28, false),
+            (true, true),
+            "leaned cat head should remain draggable & pettable"
+        );
+    }
+
+    #[test]
+    fn clamp_rect_to_bounds_preserves_valid_and_multi_monitor_positions() {
+        // In-bounds position untouched
+        assert_eq!(
+            clamp_rect_to_bounds(400.0, 300.0, 420.0, 440.0, 0.0, 0.0, 1920.0, 1080.0, 72.0),
+            (400.0, 300.0)
+        );
+        // Partial edge overhang allowed (transparent margin tucked into screen corner)
+        assert_eq!(
+            clamp_rect_to_bounds(-120.0, -80.0, 420.0, 440.0, 0.0, 0.0, 1920.0, 1080.0, 72.0),
+            (-120.0, -80.0)
+        );
+        // Extreme off-screen clamped to keep 72px visible
+        assert_eq!(
+            clamp_rect_to_bounds(-900.0, 2000.0, 420.0, 440.0, 0.0, 0.0, 1920.0, 1080.0, 72.0),
+            (-348.0, 1008.0)
+        );
+        // Negative secondary monitor to the left & above primary monitor
+        assert_eq!(
+            clamp_rect_to_bounds(
+                -1500.0, -250.0, 420.0, 440.0, -1920.0, -300.0, 3840.0, 1380.0, 72.0
+            ),
+            (-1500.0, -250.0)
+        );
+    }
 }
 
 #[cfg(all(test, windows))]
