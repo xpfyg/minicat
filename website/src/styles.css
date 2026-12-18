@@ -2032,6 +2032,7 @@ footer {
   .btn-lime,
   .btn-solid,
   .btn-outline,
+  .btn-ios-hero,
   .dl-card,
   .bento-tile,
   .prompt-chip {
@@ -2203,6 +2204,127 @@ footer {
   background: var(--accent);
   color: var(--paper-2);
   border-color: var(--ink);
+}
+
+/* iOS App Store button — gold highlight */
+.btn-ios-hero {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 7px 20px 7px 12px;
+  border: 1.5px solid var(--ink);
+  border-radius: 2px;
+  background: linear-gradient(135deg, #f8e2a4 0%, var(--gold) 52%, #d9b252 100%);
+  color: var(--ink);
+  font-family: var(--font-body);
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: 5px 5px 0 var(--accent);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+}
+
+.btn-ios-hero:hover {
+  transform: translate(2px, 2px);
+  box-shadow: 3px 3px 0 var(--accent);
+  filter: brightness(1.04);
+}
+
+.btn-ios-hero-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--gold);
+}
+
+.btn-ios-hero-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  line-height: 1.15;
+  text-align: left;
+}
+
+.btn-ios-hero-main {
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.btn-ios-hero-sub {
+  margin-top: 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: #5b4a22;
+}
+
+.btn-ios-card,
+.btn-ios-modal {
+  justify-content: center;
+}
+
+.btn-ios-card {
+  width: 100%;
+}
+
+.btn-ios-card .btn-ios-hero-text,
+.btn-ios-modal .btn-ios-hero-text {
+  align-items: flex-start;
+}
+
+.ios-qr-card {
+  width: min(460px, 100%);
+}
+
+.ios-qr-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+.ios-qr-title {
+  margin: 8px 0 6px;
+  font-size: 24px;
+}
+
+.ios-qr-hint {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+
+.ios-qr-hint strong {
+  color: var(--ink);
+}
+
+.ios-qr-frame {
+  width: min(250px, 66vw);
+  padding: 12px;
+  background: #fff;
+  border: var(--line);
+  border-radius: 2px;
+  box-shadow: 4px 4px 0 var(--ink);
+}
+
+.ios-qr-img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.ios-qr-actions {
+  margin-top: 22px;
+  justify-content: center;
+  align-items: center;
 }
 
 .pan-hint {

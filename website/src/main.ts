@@ -976,6 +976,20 @@ function initBaiduModal(): void {
   });
 }
 
+function initIosQrModal(): void {
+  const modal = document.getElementById('ios-qr-modal');
+  const openers = Array.from(document.querySelectorAll<HTMLElement>('[data-ios-open]'));
+  if (!modal || openers.length === 0) return;
+
+  const { open } = bindModal(modal, []);
+  openers.forEach((trigger) => {
+    trigger.addEventListener('click', (event) => {
+      event.preventDefault();
+      open(trigger);
+    });
+  });
+}
+
 function initRewardModal(): void {
   const modal = document.getElementById('reward-modal');
   if (!modal) return;
@@ -1068,6 +1082,7 @@ initPlayground();
 initMcpCodeTabs();
 initPanModal();
 initBaiduModal();
+initIosQrModal();
 initRewardModal();
 initPolish();
 void syncGithubMetadata();
